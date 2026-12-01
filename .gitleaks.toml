@@ -6,8 +6,10 @@ useDefault = true
 [[rules]]
 id = "twogis-key"
 description = "2GIS API key passed as key= query parameter"
-regex = '''(?i)\b(key|apikey|api_key|token)=[A-Za-z0-9_\-]{20,}'''
-keywords = ["key=", "apikey=", "api_key="]
+# No \b before the name: "_" is a word character, so \b never matches in
+# "API_KEY=..." - the key would slip through. Match the name directly.
+regex = '''(?i)(api[_-]?key|apikey|key|access[_-]?token)=[A-Za-z0-9_\-]{16,}'''
+keywords = ["key=", "apikey=", "api_key=", "api-key="]
 
 [[rules]]
 id = "generic-provider-key"
