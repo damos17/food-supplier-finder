@@ -10,9 +10,15 @@ keys/
 # Local database
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 data/*.db
+data/*.db-wal
+data/*.db-shm
 
 # Local deploy config (Caddy, compose overrides, real domains/IPs)
 deploy/local/
