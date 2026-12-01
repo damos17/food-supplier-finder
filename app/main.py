@@ -117,11 +117,18 @@ async def lifespan(app: FastAPI):
     registry = AdapterRegistry()
 
     key = os.getenv("TWOGIS_API_KEY", "").strip()
-    if key:
+    # MODE is authoritative: live calls only when MODE=live. A key sitting
+    # in a local .env must not silently switch the adapter to live - the
+    # 2GIS key is restricted to the server IP, so a local live call would
+    # be rejected and would burn attempts for nothing.
+    mode = os.getenv("MODE", "mock").strip().lower()
+    if mode == "live" and key:
         registry.register(TwoGisLiveAdapter(
             api_key=key,
             base_url=os.getenv("TWOGIS_BASE_URL", "https://catalog.api.2gis.com/3.0"),
         ))
+    elif key and mode != "live":
+        log.info("TWOGIS_API_KEY is set but MODE=%s: staying on fixtures", mode)
     registry.register(TwoGisAdapter())
 
     if os.getenv("SATOM_MODE", "fixture").lower() == "live":

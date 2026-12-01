@@ -559,3 +559,36 @@ def test_enrich_rejects_too_many_suppliers():
         response = client.post("/api/enrich", json={"supplier_ids": [f"2gis:{i}" for i in range(50)]})
         assert response.status_code == 422
 
+# --- live mode gating -----------------------------------------------------
+def test_key_in_mock_mode_does_not_enable_live_adapter(monkeypatch):
+    """A key in a local .env must not silently switch to live calls.
+
+    The 2GIS key is restricted to the server IP, so a local live call
+    would be rejected and would burn attempts for nothing. MODE is the
+    switch, not the presence of the key.
+    """
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    monkeypatch.setenv("TWOGIS_API_KEY", "some-key-local-should-not-be-used")
+    monkeypatch.setenv("MODE", "mock")
+
+    with TestClient(app) as client:
+        sources = client.get("/api/sources").json()["sources"]
+        names = [s["name"] for s in sources]
+        assert "2gis-live" not in names
+        assert "2gis" in names
+
+
+def test_mode_live_with_key_registers_live_adapter(monkeypatch):
+    """On the server MODE=live and the live adapter is registered."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    monkeypatch.setenv("TWOGIS_API_KEY", "server-key")
+    monkeypatch.setenv("MODE", "live")
+
+    with TestClient(app) as client:
+        names = [s["name"] for s in client.get("/api/sources").json()["sources"]]
+        assert "2gis-live" in names
+
