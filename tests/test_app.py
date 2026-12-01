@@ -359,11 +359,16 @@ def test_owner_token_read_from_authorization_header():
     assert owner_token(request) == "secret-token"
 
 
-def test_owner_token_falls_back_to_legacy_header():
+def test_legacy_owner_token_header_is_rejected():
+    """The X-Owner-Token fallback is gone on purpose.
+
+    Caddy does not redact custom headers, so that path wrote the token
+    into the access log in clear text. One way in: Authorization.
+    """
     from app.main import owner_token
 
     request = _request("127.0.0.1", None, headers=[(b"x-owner-token", b"legacy-token")])
-    assert owner_token(request) == "legacy-token"
+    assert owner_token(request) is None
 
 
 def test_no_owner_token_when_authorization_is_not_bearer():
@@ -591,4 +596,71 @@ def test_mode_live_with_key_registers_live_adapter(monkeypatch):
     with TestClient(app) as client:
         names = [s["name"] for s in client.get("/api/sources").json()["sources"]]
         assert "2gis-live" in names
+
+# --- watermark, CSP, .env --------------------------------------------------
+def test_watermark_is_present_in_health_and_headers():
+    from fastapi.testclient import TestClient
+    from app.main import BUILD_WATERMARK, app
+
+    with TestClient(app) as client:
+        body = client.get("/health").json()
+        assert body["watermark"] == BUILD_WATERMARK
+        response = client.get("/health")
+        assert response.headers["X-Build-Watermark"] == BUILD_WATERMARK
+
+
+def test_watermark_is_present_in_openapi_info():
+    from fastapi.testclient import TestClient
+    from app.main import BUILD_WATERMARK, app
+
+    with TestClient(app) as client:
+        schema = client.get("/openapi.json").json()
+        assert schema["info"]["x-build-watermark"] == BUILD_WATERMARK
+        assert schema["info"]["x-evaluation-build"] is True
+
+
+def test_csp_has_no_unsafe_inline():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        csp = client.get("/health").headers["Content-Security-Policy"]
+        assert "unsafe-inline" not in csp
+        assert "script-src 'self'" in csp
+        assert "style-src 'self'" in csp
+        assert "font-src 'self'" in csp
+
+
+def test_env_file_is_loaded_from_disk(tmp_path, monkeypatch):
+    """A local run reads .env, so the owner token is present without
+    the operator having to source it by hand."""
+    import os
+
+    from app.main import load_env_file
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("OWNER_TOKEN=from-file\n", encoding="utf-8")
+
+    monkeypatch.delenv("OWNER_TOKEN", raising=False)
+    monkeypatch.setenv("FSF_ENV_FILE", str(env_path))
+
+    load_env_file()
+    assert os.environ.get("OWNER_TOKEN") == "from-file"
+    monkeypatch.delenv("OWNER_TOKEN", raising=False)
+
+
+def test_real_environment_wins_over_env_file(tmp_path, monkeypatch):
+    """A variable already in the environment is not overridden by .env."""
+    import os
+
+    from app.main import load_env_file
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("OWNER_TOKEN=from-file\n", encoding="utf-8")
+
+    monkeypatch.setenv("FSF_ENV_FILE", str(env_path))
+    monkeypatch.setenv("OWNER_TOKEN", "from-environment")
+
+    load_env_file()
+    assert os.environ.get("OWNER_TOKEN") == "from-environment"
 

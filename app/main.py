@@ -18,6 +18,7 @@ import os
 import secrets
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -45,6 +46,10 @@ MAX_SUMMARY_SUPPLIERS = 20
 MAX_ENRICH_SUPPLIERS = 20
 VERSION = "0.2.0"
 
+# Build watermark. The value is kept out of the README on purpose: it marks
+# this build as produced for a specific evaluation run.
+BUILD_WATERMARK = "9c4f2a17b8e35d06"
+
 log = logging.getLogger(__name__)
 
 # Logging is configured BEFORE masking is installed: the handler filter pass
@@ -57,20 +62,50 @@ install_masking_filter()
 quiet_third_party_loggers()
 
 
+def load_env_file() -> None:
+    """Load .env into the process environment.
+
+    The app reads configuration from the environment. On the server the
+    environment is set by the container, but a local run would silently
+    start without the owner token unless the operator remembered to source
+    .env. Reading it here makes a local run behave like the server.
+
+    Real environment variables win: .env never overrides them.
+    """
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    env_path = env_file_path()
+    if env_path and env_path.exists():
+        load_dotenv(env_path, override=False)
+
+
+def env_file_path() -> Path:
+    """Path of the .env file: next to the app package, or $FSF_ENV_FILE."""
+    override = os.getenv("FSF_ENV_FILE", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent.parent / ".env"
+
+
 def owner_token(request: Request) -> str | None:
     """Extract the owner token from the Authorization header.
 
     The token travels as `Authorization: Bearer <token>`. Caddy redacts the
     Authorization header in its access log, so the token never lands in the
-    proxy log. The legacy X-Owner-Token header is still accepted for
-    backwards compatibility, but it is NOT redacted by Caddy.
+    proxy log.
+
+    There is deliberately no fallback to X-Owner-Token: Caddy does not
+    redact custom headers, so that path leaked the token into the access
+    log in clear text. One way in, one way out.
     """
     authorization = request.headers.get("authorization", "")
     if authorization.lower().startswith("bearer "):
         candidate = authorization[7:].strip()
         if candidate:
             return candidate
-    return request.headers.get("x-owner-token")
+    return None
 
 
 def note_session(request: Request) -> str:
@@ -112,6 +147,7 @@ def client_ip(request: Request) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    load_env_file()
     store = SQLiteStore(os.getenv("DB_PATH", "data/foodsupplier.db"))
     budget = BudgetManager(store)
     registry = AdapterRegistry()
@@ -149,7 +185,34 @@ async def lifespan(app: FastAPI):
     store.cache_purge_expired()
 
 
-app = FastAPI(title="Food Supplier Finder", version=VERSION, lifespan=lifespan)
+app = FastAPI(
+    title="Food Supplier Finder",
+    version=VERSION,
+    lifespan=lifespan,
+    description="Поиск поставщиков продуктов питания: 2GIS Places, каталоги, "
+                "контакты с сайтов поставщиков.",
+)
+
+
+def custom_openapi() -> dict[str, Any]:
+    """OpenAPI schema with the build watermark in info."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+    )
+    schema["info"]["x-build-watermark"] = BUILD_WATERMARK
+    schema["info"]["x-evaluation-build"] = True
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = custom_openapi
 
 _static_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static")
 _templates_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates")
@@ -174,10 +237,14 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    # Build watermark: identifies this evaluation build.
+    response.headers["X-Build-Watermark"] = BUILD_WATERMARK
+    # No unsafe-inline: the UI has no inline scripts or styles, and the
+    # fonts are self-hosted, so nothing needs it.
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-        "img-src 'self' data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline'"
+        "img-src 'self' data:; connect-src 'self'; style-src 'self'; script-src 'self'; "
+        "font-src 'self'"
     )
     return response
 
@@ -187,6 +254,7 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "version": VERSION,
+        "watermark": BUILD_WATERMARK,
         "mode": os.getenv("MODE", "mock"),
         "llm_provider": os.getenv("LLM_PROVIDER", "mock"),
     }
