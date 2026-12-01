@@ -5,16 +5,34 @@ services:
     env_file:
       - .env
     environment:
-      # Caddy connects over the internal network.
-      TRUSTED_PROXIES: "caddy"
+      # The peer address the backend sees for every request is the docker
+      # network GATEWAY, not a hostname and not 127.0.0.1. "caddy" would never
+      # match, so X-Forwarded-For would always be ignored: every client would
+      # collapse into one IP and the per-IP limit would silently turn into a
+      # global limit. The gateway is 10.99.0.1 because the subnet below is
+      # pinned - docker would otherwise pick the next free 172.x range and the
+      # gateway address would change between recreations.
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-10.99.0.1}"
     volumes:
       - ./data:/app/data
-    expose:
-      - "8000"
+    # Published on 127.0.0.1 only: the public entry point is Caddy on the
+    # host, which proxies to 127.0.0.1:8096.
+    ports:
+      - "127.0.0.1:8096:8000"
+    # The host has 3.8 GiB RAM with ~1.6 GiB free and 10 containers running.
+    # Measured RSS of this app with one uvicorn worker: ~60 MiB.
+    mem_limit: 384m
+    cpus: 0.5
     networks:
       - edge
 
 networks:
   edge:
-    external: true
-    name: caddy_default
+    # Created by compose with a fixed subnet so the gateway address is
+    # deterministic. 10.99.0.0/24 is outside docker's automatic allocation
+    # range (172.17.0.0/16 upwards), so it cannot collide with a network
+    # docker creates later.
+    name: fsf_edge
+    ipam:
+      config:
+        - subnet: 10.99.0.0/24
