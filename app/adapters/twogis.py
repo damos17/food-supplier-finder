@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
 """2GIS Places API adapter.
 
 Written against the Places API 3.0 documentation

@@ -3,123 +3,213 @@
     "items": [
       {
         "id": "1",
-        "name": "Продуктовая база «Агро»",
-        "full_name": "Продуктовая база «Агро»",
+        "name": "Продуктовая база «Жақсы Азық»",
+        "full_name": "Продуктовая база «Жақсы Азық»",
         "category_name": "Продукты питания",
         "purpose": "Поставщик продуктов питания",
-        "address_name": "Москва, Складочная улица, 1",
+        "address_name": "Алматы, улица Толе би, 22",
         "address": {
-          "name": "Москва, Складочная улица, 1",
-          "full_name": "Москва, Складочная улица, 1",
-          "adm_div": {"city": "Москва", "country": "Россия"}
+          "name": "Алматы, улица Толе би, 22",
+          "full_name": "Алматы, улица Толе би, 22",
+          "adm_div": {
+            "city": "Алматы",
+            "country": "Казахстан"
+          }
         },
-        "adm_div": {"city": "Москва", "country": "Россия"},
-        "city": "Москва",
-        "point": {"latitude": 55.7412, "longitude": 37.6114},
+        "adm_div": {
+          "city": "Алматы",
+          "country": "Казахстан"
+        },
+        "city": "Алматы",
+        "point": {
+          "latitude": 43.2514,
+          "longitude": 76.8897
+        },
         "rating": 4.5,
         "price": 1200,
-        "currency": "RUB",
+        "currency": "KZT",
         "contact": {
-          "phone": "+7 495 111-22-33",
-          "website": "https://example-agro.example/"
+          "phone": "+7 727 111-22-33",
+          "website": "https://example-jasy-azik.example/"
         },
-        "org": {"name": "Агро"}
+        "org": {
+          "name": "Жақсы Азық"
+        }
       },
       {
         "id": "2",
-        "name": "Оптовая база «ФудЛайн»",
-        "full_name": "Оптовая база «ФудЛайн»",
+        "name": "Оптовая база «Таза Тағам»",
+        "full_name": "Оптовая база «Таза Тағам»",
         "category_name": "Продукты питания",
         "purpose": "Поставщик продуктов питания",
-        "address_name": "Москва, Пресненская набережная, 10",
+        "address_name": "Алматы, проспект Достык, 120",
         "address": {
-          "name": "Москва, Пресненская набережная, 10",
-          "full_name": "Москва, Пресненская набережная, 10",
-          "adm_div": {"city": "Москва", "country": "Россия"}
+          "name": "Алматы, проспект Достык, 120",
+          "full_name": "Алматы, проспект Достык, 120",
+          "adm_div": {
+            "city": "Алматы",
+            "country": "Казахстан"
+          }
         },
-        "adm_div": {"city": "Москва", "country": "Россия"},
-        "city": "Москва",
-        "point": {"latitude": 55.7473, "longitude": 37.5386},
+        "adm_div": {
+          "city": "Алматы",
+          "country": "Казахстан"
+        },
+        "city": "Алматы",
+        "point": {
+          "latitude": 43.2387,
+          "longitude": 76.8897
+        },
         "rating": 4.2,
         "price": 950,
-        "currency": "RUB",
+        "currency": "KZT",
         "contact": {
-          "phone": "+7 495 444-55-66",
-          "website": "https://example-foodline.example/"
+          "phone": "+7 727 444-55-66",
+          "website": "https://example-taza-tagam.example/"
         },
-        "org": {"name": "ФудЛайн"}
+        "org": {
+          "name": "Таза Тағам"
+        }
       },
       {
         "id": "3",
-        "name": "Склад «Овощи и Фрукты»",
-        "full_name": "Склад «Овощи и Фрукты»",
+        "name": "Склад «Көк шөп»",
+        "full_name": "Склад «Көк шөп»",
         "category_name": "Овощи и фрукты",
         "purpose": "Поставщик овощей и фруктов",
-        "address_name": "Санкт-Петербург, Обводный канал, 5",
+        "address_name": "Алматы, улица Бекзатова, 5",
         "address": {
-          "name": "Санкт-Петербург, Обводный канал, 5",
-          "full_name": "Санкт-Петербург, Обводный канал, 5",
-          "adm_div": {"city": "Санкт-Петербург", "country": "Россия"}
+          "name": "Алматы, улица Бекзатова, 5",
+          "full_name": "Алматы, улица Бекзатова, 5",
+          "adm_div": {
+            "city": "Алматы",
+            "country": "Казахстан"
+          }
         },
-        "adm_div": {"city": "Санкт-Петербург", "country": "Россия"},
-        "city": "Санкт-Петербург",
-        "point": {"latitude": 59.9156, "longitude": 30.3203},
+        "adm_div": {
+          "city": "Алматы",
+          "country": "Казахстан"
+        },
+        "city": "Алматы",
+        "point": {
+          "latitude": 43.2648,
+          "longitude": 76.8897
+        },
         "rating": 4.8,
         "price": 640,
-        "currency": "RUB",
+        "currency": "KZT",
         "contact": {
-          "phone": "+7 812 777-88-99",
+          "phone": "+7 727 777-88-99",
           "website": null
         },
-        "org": {"name": "Овощи и Фрукты"}
+        "org": {
+          "name": "Көк шөп"
+        }
       },
       {
         "id": "4",
-        "name": "Холодный склад «Мороз»",
-        "full_name": "Холодный склад «Мороз»",
+        "name": "Холодный склад «Мұз»",
+        "full_name": "Холодный склад «Мұз»",
         "category_name": "Складские услуги",
         "purpose": "Хранение продуктов питания",
-        "address_name": "Москва, Электродная улица, 8",
+        "address_name": "Астана, улица Ауэзова, 8",
         "address": {
-          "name": "Москва, Электродная улица, 8",
-          "full_name": "Москва, Электродная улица, 8",
-          "adm_div": {"city": "Москва", "country": "Россия"}
+          "name": "Астана, улица Ауэзова, 8",
+          "full_name": "Астана, улица Ауэзова, 8",
+          "adm_div": {
+            "city": "Астана",
+            "country": "Казахстан"
+          }
         },
-        "adm_div": {"city": "Москва", "country": "Россия"},
-        "city": "Москва",
-        "point": {"latitude": 55.7742, "longitude": 37.7040},
+        "adm_div": {
+          "city": "Астана",
+          "country": "Казахстан"
+        },
+        "city": "Астана",
+        "point": {
+          "latitude": 51.1605,
+          "longitude": 71.4704
+        },
         "rating": null,
         "price": null,
         "currency": null,
         "contact": {
           "phone": null,
-          "website": "https://example-moroz.example/"
+          "website": "https://example-muz.example/"
         },
-        "org": {"name": "Мороз"}
+        "org": {
+          "name": "Мұз"
+        }
       },
       {
         "id": "5",
-        "name": "Кондитерская база «Сладко»",
-        "full_name": "Кондитерская база «Сладко»",
+        "name": "Кондитерская база «Шәкәт»",
+        "full_name": "Кондитерская база «Шәкәт»",
         "category_name": "Кондитерские изделия",
         "purpose": "Поставщик кондитерских изделий",
-        "address_name": "Казань, улица Достоевского, 40",
+        "address_name": "Шымкент, улица Тауелсіздік, 40",
         "address": {
-          "name": "Казань, улица Достоевского, 40",
-          "full_name": "Казань, улица Достоевского, 40",
-          "adm_div": {"city": "Казань", "country": "Россия"}
+          "name": "Шымкент, улица Тауелсіздік, 40",
+          "full_name": "Шымкент, улица Тауелсіздік, 40",
+          "adm_div": {
+            "city": "Шымкент",
+            "country": "Казахстан"
+          }
         },
-        "adm_div": {"city": "Казань", "country": "Россия"},
-        "city": "Казань",
-        "point": {"latitude": 55.7913, "longitude": 49.1222},
+        "adm_div": {
+          "city": "Шымкент",
+          "country": "Казахстан"
+        },
+        "city": "Шымкент",
+        "point": {
+          "latitude": 42.3417,
+          "longitude": 69.5901
+        },
         "rating": 4.6,
         "price": 1450,
-        "currency": "RUB",
+        "currency": "KZT",
         "contact": {
-          "phone": "+7 843 222-33-44",
-          "website": "https://example-sladko.example/"
+          "phone": "+7 7252 222-33-44",
+          "website": "https://example-shaket.example/"
         },
-        "org": {"name": "Сладко"}
+        "org": {
+          "name": "Шәкәт"
+        }
+      },
+      {
+        "id": "6",
+        "name": "База «Дастарқан»",
+        "full_name": "База «Дастарқан»",
+        "category_name": "Продукты питания",
+        "purpose": "Поставщик продуктов питания",
+        "address_name": "Караганда, улица Ержар, 15",
+        "address": {
+          "name": "Караганда, улица Ержар, 15",
+          "full_name": "Караганда, улица Ержар, 15",
+          "adm_div": {
+            "city": "Караганда",
+            "country": "Казахстан"
+          }
+        },
+        "adm_div": {
+          "city": "Караганда",
+          "country": "Казахстан"
+        },
+        "city": "Караганда",
+        "point": {
+          "latitude": 49.8067,
+          "longitude": 73.085
+        },
+        "rating": 4.1,
+        "price": 1100,
+        "currency": "KZT",
+        "contact": {
+          "phone": "+7 7212 555-66-77",
+          "website": "https://example-dastarkhan.example/"
+        },
+        "org": {
+          "name": "Дастарқан"
+        }
       }
     ]
   }

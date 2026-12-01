@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
 """Unified source adapter interface.
 
 Every data source (2GIS Places, supplier catalogs, LLM enrichment) implements

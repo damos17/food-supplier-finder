@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
 """LLM abstraction with a deterministic mock and a MiniMax provider.
 
 Pattern borrowed from ai-support-triage-demo: an ABC, a free mock default, a

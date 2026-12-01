@@ -1,0 +1,64 @@
+{
+  "items": [
+    {
+      "id": "1",
+      "name": "База «Жақсы Тағам»",
+      "category": "Продукты питания",
+      "address": "Алматы, улица Толе би, 22",
+      "city": "Алматы",
+      "latitude": 43.2514,
+      "longitude": 76.8897,
+      "phone": "+7 727 333-44-55",
+      "website": "https://example-jasy-tagam.example/",
+      "rating": 4.4,
+      "price_from": 1250,
+      "price_currency": "KZT",
+      "price_approximate": true
+    },
+    {
+      "id": "2",
+      "name": "Склад «Жеміс-Жидек»",
+      "category": "Овощи и фрукты",
+      "address": "Алматы, улица Бекзатова, 5",
+      "city": "Алматы",
+      "latitude": 43.2648,
+      "longitude": 76.8897,
+      "phone": null,
+      "website": "https://example-zemis.example/",
+      "rating": 4.7,
+      "price_from": 700,
+      "price_currency": "KZT",
+      "price_approximate": true
+    },
+    {
+      "id": "3",
+      "name": "Опт «Ер және Бақ»",
+      "category": "Продукты питания",
+      "address": "Астана, улица Ауэзова, 8",
+      "city": "Астана",
+      "latitude": 51.1605,
+      "longitude": 71.4704,
+      "phone": "+7 7172 666-77-88",
+      "website": null,
+      "rating": null,
+      "price_from": null,
+      "price_currency": null,
+      "price_approximate": true
+    },
+    {
+      "id": "4",
+      "name": "Дәмхана «Тәтті»",
+      "category": "Кондитерские изделия",
+      "address": "Шымкент, улица Тауелсіздік, 40",
+      "city": "Шымкент",
+      "latitude": 42.3417,
+      "longitude": 69.5901,
+      "phone": "+7 7252 999-00-11",
+      "website": "https://example-tatti.example/",
+      "rating": 4.9,
+      "price_from": 1500,
+      "price_currency": "KZT",
+      "price_approximate": true
+    }
+  ]
+}
