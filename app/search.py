@@ -1,0 +1,180 @@
+"""Search orchestration: cache -> limit -> live -> degrade.
+
+Order of operations for a search request:
+
+  1. Resolve the city to coordinates (backend reference table).
+  2. Look up the cache. A cache hit is served without touching any limit —
+     cached demo requests are unlimited.
+  3. Ask the budget manager whether a live search is allowed.
+  4. Live search if allowed, and consume a slot.
+  5. If a live search is refused or the upstream fails, fall back to the
+     cache. If there is no cache either, degrade gracefully: return an empty
+     result with an explicit reason, never a 500 and never invented data.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from .adapters.base import AdapterRegistry, SupplierRecord
+from .budget import BudgetManager, LimitDecision
+from .geo import resolve_city
+from .store import SQLiteStore
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class SearchOutcome:
+    suppliers: list[SupplierRecord] = field(default_factory=list)
+    from_cache: bool = False
+    degraded: bool = False
+    reason: str = ""
+    limit: dict[str, Any] = field(default_factory=dict)
+    run_id: str = ""
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "suppliers": [s.to_row() for s in self.suppliers],
+            "from_cache": self.from_cache,
+            "degraded": self.degraded,
+            "reason": self.reason,
+            "limit": self.limit,
+            "run_id": self.run_id,
+        }
+
+
+class SearchService:
+    def __init__(self, store: SQLiteStore, budget: BudgetManager,
+                 registry: AdapterRegistry, cache_ttl: int = 3600,
+                 default_source: str = "2gis") -> None:
+        self.store = store
+        self.budget = budget
+        self.registry = registry
+        self.cache_ttl = cache_ttl
+        self.default_source = default_source
+
+    # -- helpers ------------------------------------------------------------
+    @staticmethod
+    def cache_key(query: str, city: str | None, source: str) -> str:
+        raw = f"{source}|{normalize_query(query)}|{(city or '').strip().lower()}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    # -- main ---------------------------------------------------------------
+    async def search(self, query: str, city_name: str | None, client_ip: str,
+                     owner_token: str | None = None, source: str | None = None,
+                     limit: int = 20) -> SearchOutcome:
+        run_id = uuid.uuid4().hex
+        source_name = source or self.default_source
+        adapter = self.registry.get(source_name)
+        if adapter is None:
+            raise LookupError(f"unknown source: {source_name}")
+
+        city = resolve_city(city_name) if city_name else None
+        if city_name and city is None:
+            # Unknown city: we do not invent coordinates, we say so.
+            outcome = SearchOutcome(
+                degraded=True,
+                reason=f"Город «{city_name}» не найден в справочнике координат",
+                run_id=run_id,
+            )
+            self.store.record_run(run_id, query, city_name, client_ip, "degraded",
+                                  "unknown_city", outcome.reason)
+            return outcome
+
+        key = self.cache_key(query, city.name if city else None, source_name)
+
+        # 1. cache first - unlimited
+        cached = self.store.cache_get(key)
+        if cached is not None:
+            records = [self._record_from_row(row) for row in cached["payload"].get("suppliers", [])]
+            outcome = SearchOutcome(suppliers=records, from_cache=True, run_id=run_id,
+                                    reason="Отдано из кэша")
+            self.store.record_run(run_id, query, city.name if city else None, client_ip,
+                                  "cache", "hit")
+            return outcome
+
+        # 2. budget check
+        decision: LimitDecision = self.budget.check(client_ip, owner_token)
+        limit_info = {
+            "allowed": decision.allowed,
+            "bypassed": decision.bypassed,
+            "total_used": decision.total_used,
+            "total_limit": decision.total_limit,
+            "ip_used": decision.ip_used,
+            "ip_limit": decision.ip_limit,
+        }
+
+        if not decision.allowed:
+            # 3a. limit exhausted -> cache (may be empty) -> explicit degradation
+            reason = "Лимит живых поисков исчерпан — показан кэш"
+            suppliers: list[SupplierRecord] = []
+            self.store.record_run(run_id, query, city.name if city else None, client_ip,
+                                  "degraded", "limit_exhausted", decision.reason)
+            return SearchOutcome(suppliers=suppliers, from_cache=False, degraded=True,
+                                 reason=reason, limit=limit_info, run_id=run_id)
+
+        # 4. live search
+        try:
+            records = await self._live_search(adapter, query, city, limit)
+        except Exception as exc:  # noqa: BLE001 - degrade, do not 500
+            log.warning("live search failed for source=%s: %s", source_name, exc)
+            self.store.record_run(run_id, query, city.name if city else None, client_ip,
+                                  "degraded", "upstream_error", str(exc))
+            return SearchOutcome(
+                suppliers=[], degraded=True,
+                reason="Источник недоступен — попробуйте позже",
+                limit=limit_info, run_id=run_id,
+            )
+
+        self.budget.consume(client_ip)
+        self.store.upsert_suppliers([r.to_row() | {"updated_at": _now_iso()} for r in records])
+        self.store.cache_put(key, {"suppliers": [r.to_row() for r in records]},
+                             self.cache_ttl, is_live=True)
+        self.store.record_run(run_id, query, city.name if city else None, client_ip,
+                              "live", "ok")
+        return SearchOutcome(suppliers=records, from_cache=False, degraded=False,
+                             limit=limit_info, run_id=run_id)
+
+    async def _live_search(self, adapter, query: str, city, limit: int) -> list[SupplierRecord]:
+        """Dispatch to the adapter's async or sync search."""
+        asearch = getattr(adapter, "asearch", None)
+        if asearch is not None:
+            return await asearch(query, city.name if city else None, limit)
+        return adapter.search(query, city.name if city else None, limit)
+
+    @staticmethod
+    def _record_from_row(row: dict[str, Any]) -> SupplierRecord:
+        return SupplierRecord(
+            supplier_id=row.get("supplier_id", ""),
+            name=row.get("name", ""),
+            category=row.get("category"),
+            city=row.get("city"),
+            address=row.get("address"),
+            latitude=row.get("latitude"),
+            longitude=row.get("longitude"),
+            phone=row.get("phone"),
+            website=row.get("website"),
+            source=row.get("source", "unknown"),
+            source_id=row.get("source_id"),
+            price_from=row.get("price_from"),
+            price_currency=row.get("price_currency"),
+            price_approximate=bool(row.get("price_approximate", 1)),
+            contact_groups=row.get("contact_groups"),
+            rating=row.get("rating"),
+            raw=row.get("raw") or {},
+        )
+
+
+def normalize_query(query: str) -> str:
+    return " ".join(query.strip().lower().split())
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()

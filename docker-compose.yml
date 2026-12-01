@@ -1,0 +1,20 @@
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Caddy connects over the internal network.
+      TRUSTED_PROXIES: "caddy"
+    volumes:
+      - ./data:/app/data
+    expose:
+      - "8000"
+    networks:
+      - edge
+
+networks:
+  edge:
+    external: true
+    name: caddy_default

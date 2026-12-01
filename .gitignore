@@ -1,0 +1,42 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+keys/
+
+# Local database
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+data/*.db
+
+# Local deploy config (Caddy, compose overrides, real domains/IPs)
+deploy/local/
+deploy/local.*
+Caddyfile.local
+caddy.local.*
+*.local.yml
+*.local.yaml
+*.local.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+Thumbs.db

@@ -1,0 +1,126 @@
+{
+  "result": {
+    "items": [
+      {
+        "id": "1",
+        "name": "Продуктовая база «Агро»",
+        "full_name": "Продуктовая база «Агро»",
+        "category_name": "Продукты питания",
+        "purpose": "Поставщик продуктов питания",
+        "address_name": "Москва, Складочная улица, 1",
+        "address": {
+          "name": "Москва, Складочная улица, 1",
+          "full_name": "Москва, Складочная улица, 1",
+          "adm_div": {"city": "Москва", "country": "Россия"}
+        },
+        "adm_div": {"city": "Москва", "country": "Россия"},
+        "city": "Москва",
+        "point": {"latitude": 55.7412, "longitude": 37.6114},
+        "rating": 4.5,
+        "price": 1200,
+        "currency": "RUB",
+        "contact": {
+          "phone": "+7 495 111-22-33",
+          "website": "https://example-agro.example/"
+        },
+        "org": {"name": "Агро"}
+      },
+      {
+        "id": "2",
+        "name": "Оптовая база «ФудЛайн»",
+        "full_name": "Оптовая база «ФудЛайн»",
+        "category_name": "Продукты питания",
+        "purpose": "Поставщик продуктов питания",
+        "address_name": "Москва, Пресненская набережная, 10",
+        "address": {
+          "name": "Москва, Пресненская набережная, 10",
+          "full_name": "Москва, Пресненская набережная, 10",
+          "adm_div": {"city": "Москва", "country": "Россия"}
+        },
+        "adm_div": {"city": "Москва", "country": "Россия"},
+        "city": "Москва",
+        "point": {"latitude": 55.7473, "longitude": 37.5386},
+        "rating": 4.2,
+        "price": 950,
+        "currency": "RUB",
+        "contact": {
+          "phone": "+7 495 444-55-66",
+          "website": "https://example-foodline.example/"
+        },
+        "org": {"name": "ФудЛайн"}
+      },
+      {
+        "id": "3",
+        "name": "Склад «Овощи и Фрукты»",
+        "full_name": "Склад «Овощи и Фрукты»",
+        "category_name": "Овощи и фрукты",
+        "purpose": "Поставщик овощей и фруктов",
+        "address_name": "Санкт-Петербург, Обводный канал, 5",
+        "address": {
+          "name": "Санкт-Петербург, Обводный канал, 5",
+          "full_name": "Санкт-Петербург, Обводный канал, 5",
+          "adm_div": {"city": "Санкт-Петербург", "country": "Россия"}
+        },
+        "adm_div": {"city": "Санкт-Петербург", "country": "Россия"},
+        "city": "Санкт-Петербург",
+        "point": {"latitude": 59.9156, "longitude": 30.3203},
+        "rating": 4.8,
+        "price": 640,
+        "currency": "RUB",
+        "contact": {
+          "phone": "+7 812 777-88-99",
+          "website": null
+        },
+        "org": {"name": "Овощи и Фрукты"}
+      },
+      {
+        "id": "4",
+        "name": "Холодный склад «Мороз»",
+        "full_name": "Холодный склад «Мороз»",
+        "category_name": "Складские услуги",
+        "purpose": "Хранение продуктов питания",
+        "address_name": "Москва, Электродная улица, 8",
+        "address": {
+          "name": "Москва, Электродная улица, 8",
+          "full_name": "Москва, Электродная улица, 8",
+          "adm_div": {"city": "Москва", "country": "Россия"}
+        },
+        "adm_div": {"city": "Москва", "country": "Россия"},
+        "city": "Москва",
+        "point": {"latitude": 55.7742, "longitude": 37.7040},
+        "rating": null,
+        "price": null,
+        "currency": null,
+        "contact": {
+          "phone": null,
+          "website": "https://example-moroz.example/"
+        },
+        "org": {"name": "Мороз"}
+      },
+      {
+        "id": "5",
+        "name": "Кондитерская база «Сладко»",
+        "full_name": "Кондитерская база «Сладко»",
+        "category_name": "Кондитерские изделия",
+        "purpose": "Поставщик кондитерских изделий",
+        "address_name": "Казань, улица Достоевского, 40",
+        "address": {
+          "name": "Казань, улица Достоевского, 40",
+          "full_name": "Казань, улица Достоевского, 40",
+          "adm_div": {"city": "Казань", "country": "Россия"}
+        },
+        "adm_div": {"city": "Казань", "country": "Россия"},
+        "city": "Казань",
+        "point": {"latitude": 55.7913, "longitude": 49.1222},
+        "rating": 4.6,
+        "price": 1450,
+        "currency": "RUB",
+        "contact": {
+          "phone": "+7 843 222-33-44",
+          "website": "https://example-sladko.example/"
+        },
+        "org": {"name": "Сладко"}
+      }
+    ]
+  }
+}

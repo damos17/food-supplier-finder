@@ -1,0 +1,30 @@
+title = "food-supplier-finder gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "twogis-key"
+description = "2GIS API key passed as key= query parameter"
+regex = '''(?i)\b(key|apikey|api_key|token)=[A-Za-z0-9_\-]{20,}'''
+keywords = ["key=", "apikey=", "api_key="]
+
+[[rules]]
+id = "generic-provider-key"
+description = "OpenAI-compatible / MiniMax style provider keys"
+regex = '''(?i)\b(sk|eyJ)[-_][A-Za-z0-9_\-]{20,}'''
+keywords = ["sk-", "eyj"]
+
+[[allowlists]]
+description = "Env placeholders and obvious non-secrets"
+regexes = [
+  '''(?i)YOUR[_A-Z]*KEY''',
+  '''(?i)CHANGEME''',
+  '''(?i)<[^>]*KEY[^>]*>''',
+  '''(?i)\$\{?[A-Z_]*KEY\}?''',
+  '''(?i)example''',
+]
+paths = [
+  '''(?i)\.env\.example$''',
+  '''(?i)\.gitleaks\.toml$''',
+]

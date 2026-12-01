@@ -1,0 +1,302 @@
+"""SQLite persistence layer for the food supplier finder.
+
+Stdlib sqlite3 only: the demo must start with zero external services.
+Tables are created lazily on first connection, so the schema file below is the
+single source of truth for the data model.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any, Iterable
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS suppliers (
+    supplier_id   TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    category      TEXT,
+    city          TEXT,
+    address       TEXT,
+    latitude      REAL,
+    longitude     REAL,
+    phone         TEXT,
+    website       TEXT,
+    source        TEXT NOT NULL,
+    source_id     TEXT,
+    price_from    REAL,
+    price_currency TEXT,
+    price_approximate INTEGER NOT NULL DEFAULT 1,
+    contact_groups TEXT,
+    rating        REAL,
+    raw           TEXT,
+    updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS offers (
+    offer_id     TEXT PRIMARY KEY,
+    supplier_id  TEXT NOT NULL REFERENCES suppliers(supplier_id) ON DELETE CASCADE,
+    title        TEXT NOT NULL,
+    price        REAL,
+    currency     TEXT,
+    unit         TEXT,
+    min_quantity  REAL,
+    price_approximate INTEGER NOT NULL DEFAULT 1,
+    source       TEXT NOT NULL,
+    source_url   TEXT,
+    raw          TEXT,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+    note_id      TEXT PRIMARY KEY,
+    supplier_id  TEXT REFERENCES suppliers(supplier_id) ON DELETE CASCADE,
+    body         TEXT NOT NULL,
+    author       TEXT,
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cache (
+    cache_key    TEXT PRIMARY KEY,
+    payload      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    is_live      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    run_id       TEXT PRIMARY KEY,
+    query        TEXT NOT NULL,
+    city         TEXT,
+    client_ip    TEXT,
+    mode         TEXT NOT NULL,
+    outcome      TEXT NOT NULL,
+    detail       TEXT,
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_counters (
+    scope        TEXT NOT NULL,
+    scope_value  TEXT NOT NULL,
+    bucket_date  TEXT NOT NULL,
+    count        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, scope_value, bucket_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_suppliers_city ON suppliers(city);
+CREATE INDEX IF NOT EXISTS idx_suppliers_source ON suppliers(source);
+CREATE INDEX IF NOT EXISTS idx_offers_supplier ON offers(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache(expires_at);
+CREATE INDEX IF NOT EXISTS idx_usage_bucket ON usage_counters(bucket_date);
+"""
+
+
+class SQLiteStore:
+    """Small persistence layer over sqlite3.
+
+    Connections are per-thread; the demo runs single-process so a lock is
+    enough. No ORM: the schema is small and explicit.
+    """
+
+    def __init__(self, path: str = "data/foodsupplier.db"):
+        self.path = path
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._init_schema()
+
+    # -- connection helpers -------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=15)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    @staticmethod
+    def _to_bindable(value: Any) -> Any:
+        """sqlite3 cannot bind dicts/lists: store them as JSON text."""
+        if isinstance(value, (dict, list, tuple)):
+            return json.dumps(value, ensure_ascii=False, default=str)
+        return value
+
+    def _init_schema(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(SCHEMA)
+
+    # -- suppliers ----------------------------------------------------------
+    def upsert_supplier(self, supplier: dict[str, Any]) -> None:
+        columns = [
+            "supplier_id", "name", "category", "city", "address", "latitude",
+            "longitude", "phone", "website", "source", "source_id",
+            "price_from", "price_currency", "price_approximate",
+            "contact_groups", "rating", "raw", "updated_at",
+        ]
+        values = [self._to_bindable(supplier.get(col)) for col in columns]
+        placeholders = ", ".join("?" for _ in columns)
+        updates = ", ".join(f"{col}=excluded.{col}" for col in columns if col != "supplier_id")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO suppliers ({', '.join(columns)}) VALUES ({placeholders}) "
+                f"ON CONFLICT(supplier_id) DO UPDATE SET {updates}",
+                values,
+            )
+
+    def upsert_suppliers(self, suppliers: Iterable[dict[str, Any]]) -> None:
+        for supplier in suppliers:
+            self.upsert_supplier(supplier)
+
+    def list_suppliers(self, city: str | None = None, category: str | None = None) -> list[dict]:
+        query = "SELECT * FROM suppliers"
+        clauses, params = [], []
+        if city:
+            clauses.append("city = ?")
+            params.append(city)
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY name"
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
+
+    def get_supplier(self, supplier_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM suppliers WHERE supplier_id = ?", (supplier_id,)).fetchone()
+            return dict(row) if row else None
+
+    # -- offers -------------------------------------------------------------
+    def upsert_offer(self, offer: dict[str, Any]) -> None:
+        columns = [
+            "offer_id", "supplier_id", "title", "price", "currency", "unit",
+            "min_quantity", "price_approximate", "source", "source_url",
+            "raw", "updated_at",
+        ]
+        values = [self._to_bindable(offer.get(col)) for col in columns]
+        placeholders = ", ".join("?" for _ in columns)
+        updates = ", ".join(f"{col}=excluded.{col}" for col in columns if col != "offer_id")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO offers ({', '.join(columns)}) VALUES ({placeholders}) "
+                f"ON CONFLICT(offer_id) DO UPDATE SET {updates}",
+                values,
+            )
+
+    def list_offers(self, supplier_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM offers WHERE supplier_id = ? ORDER BY price IS NULL, price",
+                (supplier_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    # -- notes --------------------------------------------------------------
+    def add_note(self, note_id: str, supplier_id: str | None, body: str, author: str | None) -> dict:
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO notes (note_id, supplier_id, body, author, created_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(note_id) DO UPDATE SET "
+                "body=excluded.body, author=excluded.author",
+                (note_id, supplier_id, body, author, now),
+            )
+        return {"note_id": note_id, "supplier_id": supplier_id, "body": body,
+                "author": author, "created_at": now}
+
+    def list_notes(self, supplier_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notes WHERE supplier_id = ? ORDER BY created_at DESC",
+                (supplier_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    # -- cache --------------------------------------------------------------
+    def cache_get(self, cache_key: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM cache WHERE cache_key = ?", (cache_key,)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            if item["expires_at"] <= _now_iso():
+                conn.execute("DELETE FROM cache WHERE cache_key = ?", (cache_key,))
+                return None
+            item["payload"] = json.loads(item["payload"])
+            return item
+
+    def cache_put(self, cache_key: str, payload: Any, ttl_seconds: int, is_live: bool = False) -> None:
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=ttl_seconds)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO cache (cache_key, payload, created_at, expires_at, is_live) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET "
+                "payload=excluded.payload, created_at=excluded.created_at, "
+                "expires_at=excluded.expires_at, is_live=excluded.is_live",
+                (cache_key, json.dumps(payload, ensure_ascii=False), now.isoformat(),
+                 expires.isoformat(), 1 if is_live else 0),
+            )
+
+    def cache_purge_expired(self) -> int:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM cache WHERE expires_at <= ?", (_now_iso(),))
+            return cur.rowcount
+
+    # -- runs ---------------------------------------------------------------
+    def record_run(self, run_id: str, query: str, city: str | None, client_ip: str | None,
+                   mode: str, outcome: str, detail: str | None = None) -> None:
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO runs (run_id, query, city, client_ip, mode, outcome, detail, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET "
+                "outcome=excluded.outcome, detail=excluded.detail",
+                (run_id, query, city, client_ip, mode, outcome, detail, now),
+            )
+
+    def list_runs(self, limit: int = 50) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    # -- usage counters -----------------------------------------------------
+    def counter_get(self, scope: str, scope_value: str, bucket_date: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count FROM usage_counters WHERE scope=? AND scope_value=? AND bucket_date=?",
+                (scope, scope_value, bucket_date),
+            ).fetchone()
+            return row["count"] if row else 0
+
+    def counter_increment(self, scope: str, scope_value: str, bucket_date: str, amount: int = 1) -> int:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO usage_counters (scope, scope_value, bucket_date, count) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(scope, scope_value, bucket_date) "
+                "DO UPDATE SET count = count + ?",
+                (scope, scope_value, bucket_date, amount, amount),
+            )
+            row = conn.execute(
+                "SELECT count FROM usage_counters WHERE scope=? AND scope_value=? AND bucket_date=?",
+                (scope, scope_value, bucket_date),
+            ).fetchone()
+            return row["count"]
+
+    def counter_reset(self, scope: str, scope_value: str, bucket_date: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM usage_counters WHERE scope=? AND scope_value=? AND bucket_date=?",
+                (scope, scope_value, bucket_date),
+            )
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()

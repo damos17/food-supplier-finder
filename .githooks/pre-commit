@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Pre-commit guard: no secrets, no local deploy config, no real Caddyfile/IPs.
+set -euo pipefail
+
+fail=0
+
+# 1. gitleaks over staged content
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks git --staged --redact --no-banner --config .gitleaks.toml .; then
+    echo "BLOCKED: gitleaks found secrets in staged changes." >&2
+    fail=1
+  fi
+else
+  echo "BLOCKED: gitleaks is not installed. Install it (https://github.com/gitleaks/gitleaks) and re-stage." >&2
+  fail=1
+fi
+
+# 2. Refuse staged files that .gitignore is supposed to exclude
+while IFS= read -r file; do
+  case "$file" in
+    .env|.env.*|*.db|*.sqlite|secrets/*|deploy/local/*|*.local.yml|*.local.yaml|*.local.env)
+      # .env.example is a committed template with empty values - allowed.
+      if [ "$file" = ".env.example" ]; then
+        continue
+      fi
+      echo "BLOCKED: refusing to commit ignored path '$file'." >&2
+      fail=1
+      ;;
+  esac
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+
+# 3. Refuse a real Caddyfile or the server IP in the repo
+while IFS= read -r file; do
+  if grep -qE '79\.137\.204\.78' "$file" 2>/dev/null; then
+    echo "BLOCKED: '$file' contains the server IP. Keep it in local deploy config only." >&2
+    fail=1
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+
+exit "$fail"
