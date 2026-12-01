@@ -23,6 +23,11 @@ from .store import SQLiteStore
 
 SCOPE_TOTAL = "daily_total"
 SCOPE_IP = "daily_ip"
+# LLM calls are budgeted separately from live searches: a summary costs money
+# even when no live source was queried, and the owner bypass must not open an
+# unlimited hole in the provider's quota.
+SCOPE_LLM_TOTAL = "daily_llm_total"
+SCOPE_LLM_IP = "daily_llm_ip"
 
 
 @dataclass
@@ -51,12 +56,18 @@ class BudgetManager:
     """Enforces the live-search budget against the persistent counters."""
 
     def __init__(self, store: SQLiteStore, daily_total: int | None = None,
-                 daily_per_ip: int | None = None) -> None:
+                 daily_per_ip: int | None = None,
+                 daily_llm_total: int | None = None,
+                 daily_llm_per_ip: int | None = None) -> None:
         self.store = store
         self.daily_total = int(daily_total if daily_total is not None
                                else os.getenv("LIVE_SEARCH_DAILY_TOTAL", "5"))
         self.daily_per_ip = int(daily_per_ip if daily_per_ip is not None
                                 else os.getenv("LIVE_SEARCH_DAILY_PER_IP", "2"))
+        self.daily_llm_total = int(daily_llm_total if daily_llm_total is not None
+                                   else os.getenv("LLM_CALLS_DAILY_TOTAL", "150"))
+        self.daily_llm_per_ip = int(daily_llm_per_ip if daily_llm_per_ip is not None
+                                    else os.getenv("LLM_CALLS_DAILY_PER_IP", "20"))
 
     # -- helpers ------------------------------------------------------------
     @staticmethod
@@ -108,6 +119,43 @@ class BudgetManager:
         today = self._today()
         self.store.counter_increment(SCOPE_TOTAL, "all", today)
         self.store.counter_increment(SCOPE_IP, client_ip, today)
+
+    # -- LLM budget ---------------------------------------------------------
+    def check_llm(self, client_ip: str, owner_token: str | None = None) -> LimitDecision:
+        """Check the LLM call budget.
+
+        The owner bypass does NOT apply here: an owner request still spends the
+        provider's quota, and the point of this budget is to keep a runaway
+        loop or a busy demo from eating the whole day's allowance.
+        """
+        today = self._today()
+        total_used = self.store.counter_get(SCOPE_LLM_TOTAL, "all", today)
+        ip_used = self.store.counter_get(SCOPE_LLM_IP, client_ip, today)
+
+        if total_used >= self.daily_llm_total:
+            return LimitDecision(
+                allowed=False,
+                reason="LLM call daily limit for all users exhausted",
+                total_used=total_used, total_limit=self.daily_llm_total,
+                ip_used=ip_used, ip_limit=self.daily_llm_per_ip,
+            )
+        if ip_used >= self.daily_llm_per_ip:
+            return LimitDecision(
+                allowed=False,
+                reason="LLM call daily limit for this IP exhausted",
+                total_used=total_used, total_limit=self.daily_llm_total,
+                ip_used=ip_used, ip_limit=self.daily_llm_per_ip,
+            )
+        return LimitDecision(
+            allowed=True, total_used=total_used, total_limit=self.daily_llm_total,
+            ip_used=ip_used, ip_limit=self.daily_llm_per_ip,
+        )
+
+    def consume_llm(self, client_ip: str) -> None:
+        """Consume one LLM call slot for the total and the IP counters."""
+        today = self._today()
+        self.store.counter_increment(SCOPE_LLM_TOTAL, "all", today)
+        self.store.counter_increment(SCOPE_LLM_IP, client_ip, today)
 
     def usage(self, client_ip: str | None = None) -> dict[str, int]:
         today = self._today()

@@ -24,6 +24,10 @@ from .logging_utils import mask_secrets
 class LLMProvider(ABC):
     """Provider contract: summarise a supplier set into a short comparison."""
 
+    # Name reported in telemetry. The front end keys off these exact strings
+    # to decide whether to show the "fallback assistant" note.
+    name: str = "unknown"
+
     def __init__(self) -> None:
         self.last_telemetry: dict[str, Any] = {}
 
