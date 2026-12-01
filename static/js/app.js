@@ -1,4 +1,6 @@
-/* Food Supplier Finder — frontend state machine.
+/* Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
+ *
+ * Food Supplier Finder — frontend state machine.
  * No build step: plain fetch + DOM. All user-provided text is inserted via
  * textContent, never innerHTML, so notes/addresses/names cannot carry XSS.
  */
@@ -15,8 +17,27 @@
 
   function authHeaders() {
     const t = getOwnerToken();
-    return t ? { 'X-Owner-Token': t } : {};
+    // Authorization is used, not a custom header: Caddy redacts the
+    // Authorization header in its access log, a custom one would leak.
+    return t ? { 'Authorization': `Bearer ${t}` } : {};
   }
+
+  // ---------- owner token from the URL fragment ----------
+  // The token arrives as /#owner=<token>. The fragment is never sent to the
+  // server, so it cannot reach the Caddy access log. We store it and strip
+  // the fragment from the address bar right away.
+
+  (function readTokenFromFragment() {
+    const hash = window.location.hash || '';
+    if (!hash.startsWith('#owner=')) return;
+    const token = decodeURIComponent(hash.slice('#owner='.length)).trim();
+    if (token) {
+      localStorage.setItem(ownerTokenKey, token);
+    }
+    // Strip the fragment so the token does not stay in the address bar,
+    // in the history, or in a copy-pasted link.
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  })();
 
   async function getJSON(url, opts = {}) {
     const res = await fetch(url, opts);
@@ -30,27 +51,6 @@
     }
     return body;
   }
-
-  // ---------- settings / owner token ----------
-
-  const settingsBtn = document.getElementById('settingsBtn');
-  const settingsPop = document.getElementById('settingsPop');
-  const ownerTokenInput = document.getElementById('ownerTokenInput');
-  ownerTokenInput.value = getOwnerToken();
-
-  settingsBtn.addEventListener('click', () => {
-    settingsPop.hidden = !settingsPop.hidden;
-  });
-  document.getElementById('ownerTokenSave').addEventListener('click', () => {
-    localStorage.setItem(ownerTokenKey, ownerTokenInput.value.trim());
-    settingsPop.hidden = true;
-    refreshLimits();
-  });
-  document.getElementById('ownerTokenClear').addEventListener('click', () => {
-    ownerTokenInput.value = '';
-    localStorage.removeItem(ownerTokenKey);
-    refreshLimits();
-  });
 
   // ---------- sources panel ----------
 

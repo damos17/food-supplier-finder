@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
 """SQLite persistence layer for the food supplier finder.
 
 Stdlib sqlite3 only: the demo must start with zero external services.
@@ -55,7 +56,28 @@ CREATE TABLE IF NOT EXISTS notes (
     supplier_id  TEXT REFERENCES suppliers(supplier_id) ON DELETE CASCADE,
     body         TEXT NOT NULL,
     author       TEXT,
+    session_id   TEXT,
     created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contacts (
+    contact_id   TEXT PRIMARY KEY,
+    supplier_id  TEXT NOT NULL REFERENCES suppliers(supplier_id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    value        TEXT NOT NULL,
+    source_url   TEXT NOT NULL,
+    verified     INTEGER NOT NULL DEFAULT 0,
+    confidence   REAL,
+    note         TEXT,
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS note_counters (
+    scope        TEXT NOT NULL,
+    scope_value  TEXT NOT NULL,
+    bucket_hour  TEXT NOT NULL,
+    count        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, scope_value, bucket_hour)
 );
 
 CREATE TABLE IF NOT EXISTS cache (
@@ -133,7 +155,19 @@ class SQLiteStore:
             "price_from", "price_currency", "price_approximate",
             "contact_groups", "rating", "raw", "updated_at",
         ]
-        values = [self._to_bindable(supplier.get(col)) for col in columns]
+        # Defaults for NOT NULL columns so callers cannot break the insert by
+        # forgetting a field.
+        defaults = {
+            "name": "Без названия",
+            "source": "unknown",
+            "price_approximate": 1,
+            "raw": "{}",
+            "updated_at": _now_iso(),
+        }
+        values = [
+            self._to_bindable(supplier.get(col, defaults.get(col)))
+            for col in columns
+        ]
         placeholders = ", ".join("?" for _ in columns)
         updates = ", ".join(f"{col}=excluded.{col}" for col in columns if col != "supplier_id")
         with self._lock, self._connect() as conn:
@@ -192,27 +226,110 @@ class SQLiteStore:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    # -- contacts -----------------------------------------------------------
+    def upsert_contact(self, contact: dict[str, Any]) -> None:
+        from datetime import datetime, timezone
+        columns = [
+            "contact_id", "supplier_id", "kind", "value", "source_url",
+            "verified", "confidence", "note", "created_at",
+        ]
+        now = datetime.now(timezone.utc).isoformat()
+        values = [
+            contact.get(col, now if col == "created_at" else None)
+            for col in columns
+        ]
+        placeholders = ", ".join("?" for _ in columns)
+        updates = ", ".join(
+            f"{col}=excluded.{col}" for col in columns if col not in ("contact_id", "created_at")
+        )
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO contacts ({', '.join(columns)}) VALUES ({placeholders}) "
+                f"ON CONFLICT(contact_id) DO UPDATE SET {updates}",
+                values,
+            )
+
+    def list_contacts(self, supplier_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM contacts WHERE supplier_id = ? ORDER BY verified DESC, kind",
+                (supplier_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     # -- notes --------------------------------------------------------------
-    def add_note(self, note_id: str, supplier_id: str | None, body: str, author: str | None) -> dict:
+    def add_note(self, note_id: str, supplier_id: str | None, body: str, author: str | None,
+                 session_id: str | None = None) -> dict:
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT INTO notes (note_id, supplier_id, body, author, created_at) "
-                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(note_id) DO UPDATE SET "
-                "body=excluded.body, author=excluded.author",
-                (note_id, supplier_id, body, author, now),
+                "INSERT INTO notes (note_id, supplier_id, body, author, session_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(note_id) DO UPDATE SET "
+                "body=excluded.body, author=excluded.author, session_id=excluded.session_id",
+                (note_id, supplier_id, body, author, session_id, now),
             )
         return {"note_id": note_id, "supplier_id": supplier_id, "body": body,
-                "author": author, "created_at": now}
+                "author": author, "session_id": session_id, "created_at": now}
 
-    def list_notes(self, supplier_id: str) -> list[dict]:
+    def list_notes(self, supplier_id: str, session_id: str | None = None) -> list[dict]:
+        """List notes for a supplier.
+
+        When a session id is given, only that session's notes are returned:
+        notes are private to the session that wrote them.
+        """
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM notes WHERE supplier_id = ? ORDER BY created_at DESC",
-                (supplier_id,),
-            ).fetchall()
+            if session_id:
+                rows = conn.execute(
+                    "SELECT * FROM notes WHERE supplier_id = ? AND session_id = ? "
+                    "ORDER BY created_at DESC",
+                    (supplier_id, session_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM notes WHERE supplier_id = ? ORDER BY created_at DESC",
+                    (supplier_id,),
+                ).fetchall()
             return [dict(row) for row in rows]
+
+    def check_note_rate(self, session_id: str, ip: str, limit: int) -> bool:
+        """Check and consume the anonymous note quota.
+
+        Two counters: per session and per IP. The limit is the same for both
+        (20/hour), so neither switching session nor switching IP opens the
+        floodgates.
+        """
+        from datetime import datetime, timezone
+        bucket = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+        for scope, value in (("session", session_id), ("ip", ip)):
+            current = self.counter_get_hour(scope, value, bucket)
+            if current >= limit:
+                return False
+        for scope, value in (("session", session_id), ("ip", ip)):
+            self.counter_increment_hour(scope, value, bucket)
+        return True
+
+    def counter_get_hour(self, scope: str, scope_value: str, bucket: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count FROM note_counters WHERE scope=? AND scope_value=? AND bucket_hour=?",
+                (scope, scope_value, bucket),
+            ).fetchone()
+            return row["count"] if row else 0
+
+    def counter_increment_hour(self, scope: str, scope_value: str, bucket: str) -> int:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO note_counters (scope, scope_value, bucket_hour, count) "
+                "VALUES (?, ?, ?, 1) ON CONFLICT(scope, scope_value, bucket_hour) "
+                "DO UPDATE SET count = count + 1",
+                (scope, scope_value, bucket),
+            )
+            row = conn.execute(
+                "SELECT count FROM note_counters WHERE scope=? AND scope_value=? AND bucket_hour=?",
+                (scope, scope_value, bucket),
+            ).fetchone()
+            return row["count"]
 
     # -- cache --------------------------------------------------------------
     def cache_get(self, cache_key: str) -> dict | None:

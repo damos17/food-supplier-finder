@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
 """FastAPI application: search endpoint, source panel, notes, health.
 
 Security decisions implemented here:
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -24,24 +26,64 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .adapters.base import AdapterRegistry
+from .adapters.satom import SatomAdapter, SatomLiveAdapter
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
 from .budget import BudgetManager
+from .enrichment import enrich_from_site
 from .geo import list_cities, resolve_city
 from .llm import build_provider, build_summarizer_prompt
-from .logging_utils import install_masking_filter, mask_secrets
+from .logging_utils import install_masking_filter, mask_secrets, quiet_third_party_loggers
 from .search import SearchService
 from .store import SQLiteStore
 
 MAX_NOTE_LENGTH = 2000
-VERSION = "0.1.0"
+# Notes per IP per hour, for anonymous users.
+NOTES_PER_IP_PER_HOUR = 20
+# Suppliers per LLM summary call.
+MAX_SUMMARY_SUPPLIERS = 20
+# Suppliers per enrichment call.
+MAX_ENRICH_SUPPLIERS = 20
+VERSION = "0.2.0"
 
 log = logging.getLogger(__name__)
 
-install_masking_filter()
+# Logging is configured BEFORE masking is installed: the handler filter pass
+# needs the handlers to exist.
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
+install_masking_filter()
+quiet_third_party_loggers()
+
+
+def owner_token(request: Request) -> str | None:
+    """Extract the owner token from the Authorization header.
+
+    The token travels as `Authorization: Bearer <token>`. Caddy redacts the
+    Authorization header in its access log, so the token never lands in the
+    proxy log. The legacy X-Owner-Token header is still accepted for
+    backwards compatibility, but it is NOT redacted by Caddy.
+    """
+    authorization = request.headers.get("authorization", "")
+    if authorization.lower().startswith("bearer "):
+        candidate = authorization[7:].strip()
+        if candidate:
+            return candidate
+    return request.headers.get("x-owner-token")
+
+
+def note_session(request: Request) -> str:
+    """Session id for anonymous note writers.
+
+    Taken from the session cookie if present, otherwise a new id is minted
+    and returned to the client in a Set-Cookie header. Notes are private to
+    the session that wrote them.
+    """
+    existing = request.cookies.get("fsf_session")
+    if existing and len(existing) <= 64:
+        return existing
+    return secrets.token_urlsafe(24)
 
 
 def _trusted_proxies() -> set[str]:
@@ -81,6 +123,11 @@ async def lifespan(app: FastAPI):
             base_url=os.getenv("TWOGIS_BASE_URL", "https://catalog.api.2gis.com/3.0"),
         ))
     registry.register(TwoGisAdapter())
+
+    if os.getenv("SATOM_MODE", "fixture").lower() == "live":
+        registry.register(SatomLiveAdapter())
+    else:
+        registry.register(SatomAdapter())
 
     app.state.store = store
     app.state.budget = budget
@@ -159,7 +206,7 @@ def cities() -> dict[str, Any]:
 def limits(request: Request) -> dict[str, Any]:
     budget: BudgetManager = app.state.budget
     ip = client_ip(request)
-    decision = budget.check(ip, request.headers.get("x-owner-token"))
+    decision = budget.check(ip, owner_token(request))
     return {
         "total_used": decision.total_used,
         "total_limit": decision.total_limit,
@@ -179,19 +226,15 @@ async def search(
 ) -> JSONResponse:
     service: SearchService = app.state.service
     ip = client_ip(request)
-    owner_token = request.headers.get("x-owner-token")
     try:
         outcome = await service.search(
-            q, city, ip, owner_token=owner_token, source=source, limit=limit
+            q, city, ip, owner_token=owner_token(request), source=source, limit=limit
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     payload = mask_secrets(outcome.to_payload())
-    status = 200
-    if outcome.degraded:
-        status = 200  # degraded mode still answers, with an explicit reason
-    return JSONResponse(status_code=status, content=payload)
+    return JSONResponse(status_code=200, content=payload)
 
 
 @app.get("/api/suppliers")
@@ -202,7 +245,7 @@ def suppliers(city: str | None = Query(default=None, max_length=100),
 
 
 @app.get("/api/suppliers/{supplier_id}")
-def supplier_detail(supplier_id: str) -> dict[str, Any]:
+def supplier_detail(supplier_id: str, request: Request) -> dict[str, Any]:
     store: SQLiteStore = app.state.store
     supplier = store.get_supplier(supplier_id)
     if not supplier:
@@ -210,8 +253,72 @@ def supplier_detail(supplier_id: str) -> dict[str, Any]:
     return {
         "supplier": supplier,
         "offers": store.list_offers(supplier_id),
-        "notes": store.list_notes(supplier_id),
+        "contacts": store.list_contacts(supplier_id),
+        "notes": store.list_notes(supplier_id, session_id=note_session(request)),
     }
+
+
+@app.post("/api/enrich")
+async def enrich(request: Request) -> dict[str, Any]:
+    """Enrich suppliers with contacts from their own sites.
+
+    The list comes from the DATABASE by id, never from the request body.
+    The budget is checked first: enrichment is a live network operation and
+    must not be free for anonymous callers.
+    """
+    try:
+        body = await request.json()
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="body must be valid UTF-8 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="body must be a JSON object")
+
+    ids = body.get("supplier_ids")
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(status_code=422, detail="supplier_ids must be a non-empty list")
+    if len(ids) > MAX_ENRICH_SUPPLIERS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"no more than {MAX_ENRICH_SUPPLIERS} suppliers per enrichment call",
+        )
+
+    budget: BudgetManager = app.state.budget
+    ip = client_ip(request)
+    decision = budget.check(ip, owner_token(request))
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429, detail="Лимит живых поисков исчерпан — показан кэш",
+        )
+
+    store: SQLiteStore = app.state.store
+    provider = app.state.llm
+    enriched: list[dict[str, Any]] = []
+
+    for supplier_id in ids:
+        if not isinstance(supplier_id, str):
+            raise HTTPException(status_code=422, detail="supplier_ids must be strings")
+        supplier = store.get_supplier(supplier_id)
+        if supplier is None:
+            continue
+        site = supplier.get("website")
+        if not site:
+            enriched.append({"supplier_id": supplier_id, "contacts": [],
+                             "reason": "Сайт поставщика не указан"})
+            continue
+        contacts = await enrich_from_site(site, provider, supplier.get("name") or supplier_id)
+        for contact in contacts:
+            store.upsert_contact({
+                "contact_id": f"{supplier_id}:{contact.kind}:{contact.value}",
+                "supplier_id": supplier_id,
+                **contact.to_row(),
+            })
+        enriched.append({
+            "supplier_id": supplier_id,
+            "contacts": [c.to_row() for c in contacts],
+        })
+
+    budget.consume(ip)
+    return {"enriched": enriched}
 
 
 @app.post("/api/suppliers/{supplier_id}/notes")
@@ -231,23 +338,84 @@ async def add_note(supplier_id: str, request: Request) -> dict[str, Any]:
     store: SQLiteStore = app.state.store
     if not store.get_supplier(supplier_id):
         raise HTTPException(status_code=404, detail="supplier not found")
+
+    session_id = note_session(request)
+    ip = client_ip(request)
+    if not store.check_note_rate(session_id, ip, NOTES_PER_IP_PER_HOUR):
+        raise HTTPException(
+            status_code=429,
+            detail=f"Не больше {NOTES_PER_IP_PER_HOUR} заметок в час с одного IP",
+        )
+
     note = store.add_note(uuid.uuid4().hex, supplier_id, text,
-                          str(body.get("author", "")).strip() or None)
-    return {"note": mask_secrets(note)}
+                          str(body.get("author", "")).strip() or None,
+                          session_id=session_id)
+    response = JSONResponse(content={"note": mask_secrets(note)})
+    response.set_cookie(
+        "fsf_session", session_id, httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30,
+    )
+    return response
 
 
 @app.post("/api/summary")
 async def summary(request: Request) -> dict[str, Any]:
+    """Summarise suppliers.
+
+    The supplier list comes from the DATABASE by id, never from the request
+    body: the body carries only ids, so a caller cannot inject arbitrary text
+    into the prompt or make the backend spend LLM quota on a list of its own
+    making. The budget is checked first, so an anonymous caller cannot burn
+    MiniMax quota.
+    """
     try:
         body = await request.json()
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=422, detail="body must be valid UTF-8 JSON") from exc
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="body must be a JSON object")
-    suppliers_in = body.get("suppliers") or []
-    if not isinstance(suppliers_in, list):
-        raise HTTPException(status_code=422, detail="suppliers must be a list")
+
+    ids = body.get("supplier_ids")
+    if ids is None:
+        # Legacy shape: a list of supplier dicts straight from the client.
+        # Rejected - it is the injection vector @security flagged.
+        raise HTTPException(
+            status_code=422,
+            detail="send supplier_ids, not supplier objects",
+        )
+    if not isinstance(ids, list):
+        raise HTTPException(status_code=422, detail="supplier_ids must be a list")
+    if not ids:
+        raise HTTPException(status_code=422, detail="supplier_ids is required")
+    if len(ids) > MAX_SUMMARY_SUPPLIERS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"no more than {MAX_SUMMARY_SUPPLIERS} suppliers per summary",
+        )
+
+    budget: BudgetManager = app.state.budget
+    ip = client_ip(request)
+    token = owner_token(request)
+    decision = budget.check(ip, token)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Лимит живых поисков исчерпан — показан кэш",
+        )
+
+    store: SQLiteStore = app.state.store
+    suppliers_in = []
+    for supplier_id in ids:
+        if not isinstance(supplier_id, str):
+            raise HTTPException(status_code=422, detail="supplier_ids must be strings")
+        supplier = store.get_supplier(supplier_id)
+        if supplier is None:
+            continue
+        suppliers_in.append(supplier)
+    if not suppliers_in:
+        raise HTTPException(status_code=404, detail="no matching suppliers")
+
     provider = app.state.llm
     prompt = build_summarizer_prompt(suppliers_in)
     text = await provider.summarize(prompt)
+    budget.consume(ip)
     return {"summary": mask_secrets(text), "telemetry": provider.last_telemetry}

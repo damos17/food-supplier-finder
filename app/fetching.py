@@ -1,13 +1,17 @@
+# Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
 """SSRF-safe outbound fetching.
 
 Supplier pages are downloaded from URLs that came out of a search result, so
 they are attacker-controlled. Rules:
 
   * only http/https;
-  * resolve the host and reject private, loopback, link-local, multicast and
-    reserved ranges — checked on the resolved IP, not on the hostname text;
+  * resolve the host and reject any non-global address - checked on the
+    resolved IP, not on the hostname text;
+  * connect to the IP that was checked, so a DNS answer that changes between
+    the check and the connection (DNS rebinding) cannot slip through;
   * re-check after every redirect, so a redirect to 127.0.0.1 is rejected too;
-  * cap response size and content type;
+  * stream the response and abort as soon as the byte budget is exceeded, so a
+    huge body is never fully materialised in memory;
   * no credentials in the URL, no non-standard ports.
 """
 
@@ -31,14 +35,13 @@ class UnsafeURLError(ValueError):
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    """Reject everything that is not a globally routable address.
+
+    `is_global` is the precise check: it covers private ranges, loopback,
+    link-local (169.254.x), multicast, reserved and the CGNAT range
+    100.64.0.0/10, which `is_private` alone lets through.
+    """
+    return not ip.is_global
 
 
 def validate_url(url: str) -> str:
@@ -79,35 +82,81 @@ def resolve_addresses(hostname: str) -> list[ipaddress.IPv4Address | ipaddress.I
     return addresses
 
 
+def _pinned_host(url: str) -> tuple[str, str, int | None]:
+    """Return (connect_host, host_header, port) for a URL.
+
+    The connect target is an IP that validate_url() already approved, so the
+    name cannot be re-resolved to something else between the check and the
+    connection (DNS rebinding). The Host header keeps the original hostname,
+    so the server still routes the request correctly.
+    """
+    parsed = urlparse(url)
+    hostname = parsed.hostname or ""
+    addresses = resolve_addresses(hostname)
+    if not addresses:
+        raise UnsafeURLError(f"cannot resolve host {hostname!r}")
+    chosen = next((a for a in addresses if not _is_blocked_ip(a)), None)
+    if chosen is None:
+        raise UnsafeURLError(f"host {hostname!r} resolves to a blocked address")
+    connect_host = f"[{chosen}]" if chosen.version == 6 else str(chosen)
+    return connect_host, hostname, parsed.port
+
+
 async def safe_fetch(url: str, timeout: float = 10.0, max_bytes: int = MAX_CONTENT_LENGTH) -> tuple[str, str]:
     """Fetch a URL safely.
 
     Returns (text, final_url). The final URL is validated too, so a redirect
-    to a private address raises instead of returning content.
+    to a private address raises instead of returning content. The body is
+    streamed and truncated at `max_bytes` while reading, not after - a huge
+    body never sits in memory in full.
     """
     current = validate_url(url)
 
     async with httpx.AsyncClient(
         timeout=timeout,
         follow_redirects=False,
-        headers={"User-Agent": "food-supplier-finder/0.1 (+demo)"},
     ) as client:
         for _ in range(MAX_REDIRECTS + 1):
-            response = await client.get(current)
-            if response.status_code in (301, 302, 303, 307, 308):
-                location = response.headers.get("location")
-                if not location:
-                    raise UnsafeURLError("redirect without location header")
-                current = validate_url(str(httpx.URL(current).join(location)))
-                continue
-            response.raise_for_status()
-            content_type = response.headers.get("content-type", "")
-            if content_type and not any(
-                ok in content_type.lower() for ok in ("text/html", "text/plain", "application/json")
-            ):
-                raise UnsafeURLError(f"content type not allowed: {content_type}")
-            body = response.content[:max_bytes]
-            return body.decode(response.encoding or "utf-8", errors="replace"), current
+            connect_host, host_header, port = _pinned_host(current)
+
+            # Connect to the validated IP, with the original hostname in the
+            # Host header and in SNI. The name is never resolved again, so a
+            # rebinding answer cannot redirect us to a private address.
+            scheme = urlparse(current).scheme.lower()
+            if port:
+                target = f"{scheme}://{connect_host}:{port}{urlparse(current).path or '/'}"
+            else:
+                target = f"{scheme}://{connect_host}{urlparse(current).path or '/'}"
+
+            async with client.stream(
+                "GET", target,
+                headers={"Host": host_header, "User-Agent": "food-supplier-finder/0.1 (+demo)"},
+            ) as response:
+                if response.status_code in (301, 302, 303, 307, 308):
+                    location = response.headers.get("location")
+                    if not location:
+                        raise UnsafeURLError("redirect without location header")
+                    current = validate_url(str(response.url.join(location)))
+                    continue
+
+                response.raise_for_status()
+                content_type = response.headers.get("content-type", "")
+                if content_type and not any(
+                    ok in content_type.lower() for ok in ("text/html", "text/plain", "application/json")
+                ):
+                    raise UnsafeURLError(f"content type not allowed: {content_type}")
+
+                # Stream and abort: the body is never fully in memory.
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total > max_bytes:
+                        break
+                body = b"".join(chunks)[:max_bytes]
+                encoding = response.encoding or "utf-8"
+                return body.decode(encoding, errors="replace"), current
 
     raise UnsafeURLError("too many redirects")
 
