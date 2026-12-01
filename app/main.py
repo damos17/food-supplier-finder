@@ -20,6 +20,8 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 
 from .adapters.base import AdapterRegistry
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
@@ -94,6 +96,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Food Supplier Finder", version=VERSION, lifespan=lifespan)
+
+_static_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static")
+_templates_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates")
+if os.path.isdir(_static_dir):
+    app.mount("/static", StaticFiles(directory=_static_dir), name="static")
+_templates = Jinja2Templates(directory=_templates_dir) if os.path.isdir(_templates_dir) else None
+
+
+@app.get("/")
+def index(request: Request):
+    if _templates is None:
+        raise HTTPException(status_code=404, detail="templates not found")
+    return _templates.TemplateResponse(
+        request, "index.html", {"app_name": "Поиск поставщиков продуктов"}
+    )
 
 
 @app.middleware("http")

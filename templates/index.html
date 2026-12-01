@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ app_name | default('Поиск поставщиков') }}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', path='css/app.css') if url_for is defined else '/static/css/app.css' }}">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar__brand">
+    <span class="topbar__mark" aria-hidden="true">SF</span>
+    <div class="topbar__title">
+      <h1>Поиск поставщиков продуктов</h1>
+      <p>Сопоставление цен и контактов по открытым источникам</p>
+    </div>
+  </div>
+
+  <div class="topbar__meta">
+    <div class="sources" id="sources" aria-label="Статус источников данных"></div>
+    <button class="quota" id="quotaChip" type="button" title="Лимит живых поисков в сутки">
+      <span class="quota__dot" id="quotaDot"></span>
+      <span id="quotaText">лимит —</span>
+    </button>
+    <button class="icon-btn" id="settingsBtn" type="button" aria-label="Настройки" title="Owner-токен">⚙</button>
+  </div>
+</header>
+
+<div class="settings-pop" id="settingsPop" hidden>
+  <label for="ownerTokenInput">Owner-токен (обход лимита)</label>
+  <input type="password" id="ownerTokenInput" placeholder="вставьте токен" autocomplete="off">
+  <p class="settings-pop__hint">Хранится только в этом браузере (localStorage). Не передавайте токен третьим лицам.</p>
+  <div class="settings-pop__row">
+    <button class="btn btn--ghost" id="ownerTokenClear" type="button">Очистить</button>
+    <button class="btn btn--primary" id="ownerTokenSave" type="button">Сохранить</button>
+  </div>
+</div>
+
+<main class="layout">
+
+  <form class="toolbar" id="searchForm" autocomplete="off">
+    <div class="field field--grow">
+      <label for="qInput">Запрос</label>
+      <input type="text" id="qInput" name="q" minlength="2" maxlength="200"
+             placeholder="например: мороженая рыба оптом" required>
+    </div>
+    <div class="field">
+      <label for="cityInput">Город</label>
+      <input type="text" id="cityInput" name="city" list="cityList" maxlength="100" placeholder="любой">
+      <datalist id="cityList"></datalist>
+    </div>
+    <div class="field">
+      <label for="sourceSelect">Источник</label>
+      <select id="sourceSelect" name="source">
+        <option value="2gis">2ГИС</option>
+      </select>
+    </div>
+    <button class="btn btn--primary btn--submit" type="submit" id="searchSubmit">Найти</button>
+  </form>
+
+  <div class="banner" id="banner" role="status" hidden></div>
+
+  <section class="results" aria-label="Результаты поиска">
+    <div class="results__head">
+      <h2 id="resultsTitle">Результаты</h2>
+      <span class="results__count" id="resultsCount"></span>
+    </div>
+
+    <div class="table-wrap">
+      <table class="compare" id="compareTable">
+        <thead>
+          <tr>
+            <th scope="col">Поставщик</th>
+            <th scope="col">Категория</th>
+            <th scope="col">Город / адрес</th>
+            <th scope="col" class="num">Цена</th>
+            <th scope="col" class="num">Рейтинг</th>
+            <th scope="col">Источник</th>
+            <th scope="col">Контакты</th>
+          </tr>
+        </thead>
+        <tbody id="compareBody">
+          <tr class="empty-row" id="emptyRow">
+            <td colspan="7">Введите запрос и нажмите «Найти» — список поставщиков появится здесь.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Карточка поставщика">
+  <div class="drawer__head">
+    <div>
+      <p class="drawer__eyebrow" id="drawerCategory">—</p>
+      <h2 id="drawerName">—</h2>
+    </div>
+    <button class="icon-btn" id="drawerClose" aria-label="Закрыть">✕</button>
+  </div>
+
+  <div class="drawer__body" id="drawerBody">
+    <section class="drawer__section">
+      <dl class="kv" id="drawerFacts"></dl>
+    </section>
+
+    <section class="drawer__section">
+      <h3>Предложения</h3>
+      <table class="offers" id="offersTable">
+        <thead>
+          <tr><th>Позиция</th><th class="num">Цена</th><th>Ед.</th><th class="num">Мин. партия</th></tr>
+        </thead>
+        <tbody id="offersBody"></tbody>
+      </table>
+      <p class="muted-note" id="offersEmpty" hidden>Предложений по этому поставщику нет.</p>
+    </section>
+
+    <section class="drawer__section">
+      <h3>Заметки команды</h3>
+      <div id="notesList" class="notes-list"></div>
+      <form id="noteForm" class="note-form">
+        <textarea id="noteBody" maxlength="2000" placeholder="Заметка для команды (видна всем)" required></textarea>
+        <div class="note-form__row">
+          <span class="note-form__count"><span id="noteCount">0</span>/2000</span>
+          <button class="btn btn--primary" type="submit">Добавить</button>
+        </div>
+      </form>
+    </section>
+  </div>
+</aside>
+
+<template id="rowTemplate">
+  <tr>
+    <td class="cell-name">
+      <button class="row-open" type="button">
+        <span class="cell-name__title"></span>
+        <span class="cell-name__id"></span>
+      </button>
+    </td>
+    <td class="cell-category"></td>
+    <td class="cell-address"></td>
+    <td class="num cell-price"></td>
+    <td class="num cell-rating"></td>
+    <td class="cell-source"></td>
+    <td class="cell-contacts"></td>
+  </tr>
+</template>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>
