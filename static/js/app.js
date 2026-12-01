@@ -235,6 +235,9 @@
   function renderSuppliers(suppliers) {
     body.innerHTML = '';
     resultsCount.textContent = suppliers.length ? `найдено: ${suppliers.length}` : '';
+    lastSuppliers = suppliers;
+    aiSummaryBtn.hidden = suppliers.length < 2;
+    hideAiPanel();
     if (!suppliers.length) {
       const tr = emptyRow.cloneNode(true);
       tr.hidden = false;
@@ -262,6 +265,82 @@
       }, 60 * (i + 1));
     });
   }
+
+  // ---------- AI summary (honest states: unavailable / fallback model) ----------
+
+  const MAX_SUMMARY_SUPPLIERS = 20;
+  let lastSuppliers = [];
+
+  const aiSummaryBtn = document.getElementById('aiSummaryBtn');
+  const aiPanel = document.getElementById('aiPanel');
+  const aiPanelBody = document.getElementById('aiPanelBody');
+
+  function hideAiPanel() {
+    aiPanel.hidden = true;
+    aiPanel.className = 'ai-panel';
+    aiPanelBody.innerHTML = '';
+  }
+
+  document.getElementById('aiPanelClose').addEventListener('click', hideAiPanel);
+
+  function setAiPanel(kind, nodes) {
+    aiPanel.hidden = false;
+    aiPanel.className = 'ai-panel' + (kind ? ` ai-panel--${kind}` : '');
+    aiPanelBody.innerHTML = '';
+    for (const n of nodes) aiPanelBody.appendChild(n);
+  }
+
+  function textNode(tag, text, className) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  aiSummaryBtn.addEventListener('click', async () => {
+    const ids = lastSuppliers.slice(0, MAX_SUMMARY_SUPPLIERS).map(s => s.supplier_id);
+    if (!ids.length) return;
+
+    aiSummaryBtn.disabled = true;
+    const spinner = document.createElement('span');
+    spinner.className = 'ai-panel__spinner';
+    setAiPanel(null, [textNode('p', 'Готовлю сравнение…'), spinner]);
+
+    try {
+      const data = await getJSON('/api/summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ supplier_ids: ids }),
+      });
+
+      const nodes = [textNode('p', data.summary)];
+      const telemetry = data.telemetry || {};
+      const provider = telemetry.provider || '';
+
+      // Honest, jargon-free notice when something other than the primary
+      // assistant answered. We don't know the exact "primary" name from the
+      // client, so anything that isn't the mock/default counts as worth a
+      // one-line mention rather than silently swapping behaviour on the user.
+      if (provider && provider !== 'mock' && provider !== 'minimax') {
+        nodes.push(textNode(
+          'p',
+          'Сравнение подготовил резервный помощник вместо основного — по содержанию оно не хуже, иногда чуть дольше.',
+          'ai-panel__note ai-panel__note--fallback',
+        ));
+      }
+      setAiPanel(null, nodes);
+    } catch (err) {
+      // The backend has no structured "LLM is down" response yet (tracked
+      // separately) — any failure here (quota, timeout, upstream error)
+      // reaches us as a plain fetch error, so we show one honest message
+      // rather than guessing at a cause we can't actually tell apart.
+      setAiPanel('down', [
+        textNode('p', 'ИИ-сравнение сейчас недоступно. Таблица выше — обычные данные без объяснений от ИИ.'),
+      ]);
+    } finally {
+      aiSummaryBtn.disabled = false;
+    }
+  });
 
   function bannerForOutcome(data) {
     if (data.degraded) {

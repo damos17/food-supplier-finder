@@ -55,6 +55,17 @@
     <div class="results__head">
       <h2 id="resultsTitle">Результаты</h2>
       <span class="results__count" id="resultsCount"></span>
+      <button class="btn btn--ghost btn--ai" type="button" id="aiSummaryBtn" hidden>
+        Сравнить с ИИ
+      </button>
+    </div>
+
+    <div class="ai-panel" id="aiPanel" hidden>
+      <div class="ai-panel__head">
+        <span class="ai-panel__label">Сравнение от ИИ</span>
+        <button class="icon-btn" id="aiPanelClose" aria-label="Скрыть">✕</button>
+      </div>
+      <div class="ai-panel__body" id="aiPanelBody"></div>
     </div>
 
     <div class="table-wrap">
