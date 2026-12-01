@@ -247,3 +247,34 @@ def test_xff_honoured_only_from_trusted_proxy(monkeypatch):
 
     # Trusted peer without XFF falls back to the peer address.
     assert client_ip(_request("127.0.0.1", None)) == "127.0.0.1"
+
+
+# --- API surface ----------------------------------------------------------
+def test_malformed_body_returns_422_not_500():
+    """A non-UTF-8 or broken JSON body is a client error, never a 500."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        # CP1251 bytes for "Привет" - not valid UTF-8.
+        response = client.post(
+            "/api/suppliers/2gis:1/notes",
+            content=b'{"body": "\xcf\xf0\xe8\xe2\xe5\xf2"}',
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422
+
+        response = client.post(
+            "/api/suppliers/2gis:1/notes",
+            content=b"{not json",
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422
+
+        # A valid JSON array (not an object) is also rejected cleanly.
+        response = client.post(
+            "/api/suppliers/2gis:1/notes",
+            content=b"[1,2,3]",
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422

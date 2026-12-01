@@ -11,6 +11,7 @@ Security decisions implemented here:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import uuid
@@ -198,7 +199,13 @@ def supplier_detail(supplier_id: str) -> dict[str, Any]:
 
 @app.post("/api/suppliers/{supplier_id}/notes")
 async def add_note(supplier_id: str, request: Request) -> dict[str, Any]:
-    body = await request.json()
+    # A malformed or non-UTF-8 body is a client error, not a server error.
+    try:
+        body = await request.json()
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="body must be valid UTF-8 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="body must be a JSON object")
     text = str(body.get("body", "")).strip()
     if not text:
         raise HTTPException(status_code=422, detail="body is required")
@@ -214,7 +221,12 @@ async def add_note(supplier_id: str, request: Request) -> dict[str, Any]:
 
 @app.post("/api/summary")
 async def summary(request: Request) -> dict[str, Any]:
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="body must be valid UTF-8 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="body must be a JSON object")
     suppliers_in = body.get("suppliers") or []
     if not isinstance(suppliers_in, list):
         raise HTTPException(status_code=422, detail="suppliers must be a list")
