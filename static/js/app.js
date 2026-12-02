@@ -137,7 +137,7 @@
     for (let i = 0; i < n; i++) {
       const tr = document.createElement('tr');
       tr.className = 'skeleton-row';
-      for (let c = 0; c < 7; c++) {
+      for (let c = 0; c < 8; c++) {
         const td = document.createElement('td');
         const bar = document.createElement('div');
         bar.className = 'skeleton-bar';
@@ -164,12 +164,72 @@
     return currency ? `${n} ${currency}` : n;
   }
 
+  // Only http(s) may ever reach an href: these values (website, source_url)
+  // come from scraped pages and 2ГИС, not from us. CSP's script-src with no
+  // unsafe-inline already blocks a javascript: URL from running, but that is
+  // a second line of defence, not the one to rely on.
+  function safeHref(url) {
+    if (!url) return null;
+    try {
+      const parsed = new URL(url, window.location.href);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function linkNode(text, url, fallbackText) {
+    const href = safeHref(url);
+    if (!href) return textOrNA(fallbackText !== undefined ? fallbackText : text);
+    const a = document.createElement('a');
+    a.href = href;
+    a.textContent = text;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer nofollow';
+    return a;
+  }
+
+  // delivery/service_region are {text, source_url} per the field contract —
+  // render the text, link it to its source when there is one, never show
+  // the object itself (that's the designer/product-fields-v1 bug @backend
+  // found: textContent = object renders as "[object Object]").
+  function sourcedTextNode(value) {
+    if (!value || typeof value !== 'object' || !value.text) return NA();
+    return linkNode(value.text, value.source_url, value.text);
+  }
+
+  // Score scale assumed 0-100 per the field contract (score, score_factors,
+  // why_contact) until @backend's schema commit says otherwise — null-safe
+  // either way, same as every other optional field in this app.
+  function scoreNode(score, align) {
+    if (score === null || score === undefined) return NA();
+    const value = Math.max(0, Math.min(100, Number(score)));
+    const wrap = document.createElement('span');
+    wrap.className = 'score' + (value < 40 ? ' score--low' : value < 70 ? ' score--mid' : '');
+    if (align === 'start') wrap.style.justifyContent = 'flex-start';
+    const num = document.createElement('span');
+    num.className = 'price-value';
+    num.textContent = Math.round(value);
+    const bar = document.createElement('span');
+    bar.className = 'score__bar';
+    const fill = document.createElement('span');
+    fill.className = 'score__bar-fill';
+    fill.style.width = value + '%';
+    bar.appendChild(fill);
+    wrap.append(num, bar);
+    return wrap;
+  }
+
   function buildRow(supplier) {
     const node = rowTpl.content.firstElementChild.cloneNode(true);
 
     node.querySelector('.cell-name__title').textContent = supplier.name || '—';
     node.querySelector('.cell-name__id').textContent = `${supplier.source}:${supplier.source_id || supplier.supplier_id}`;
     node.querySelector('.row-open').addEventListener('click', () => openDrawer(supplier.supplier_id));
+
+    const scoreCell = node.querySelector('.cell-score');
+    scoreCell.setAttribute('data-label', 'Скоринг');
+    scoreCell.appendChild(scoreNode(supplier.score));
 
     const catCell = node.querySelector('.cell-category');
     catCell.setAttribute('data-label', 'Категория');
@@ -216,15 +276,17 @@
       const bits = [];
       if (supplier.phone) bits.push(supplier.phone);
       contactsCell.textContent = bits.join(' · ');
-      if (supplier.website) {
+      const websiteHref = safeHref(supplier.website);
+      if (websiteHref) {
         if (bits.length) contactsCell.appendChild(document.createTextNode(' · '));
         const a = document.createElement('a');
-        a.href = supplier.website;
+        a.href = websiteHref;
         a.textContent = 'сайт';
         a.target = '_blank';
         a.rel = 'noopener noreferrer nofollow';
         contactsCell.appendChild(a);
       }
+      if (!bits.length && !websiteHref) contactsCell.appendChild(NA());
     } else {
       contactsCell.appendChild(NA());
     }
@@ -235,6 +297,10 @@
   function renderSuppliers(suppliers) {
     body.innerHTML = '';
     resultsCount.textContent = suppliers.length ? `найдено: ${suppliers.length}` : '';
+    lastSuppliers = suppliers;
+    aiSummaryBtn.hidden = suppliers.length < 2;
+    csvExportBtn.hidden = suppliers.length < 1;
+    hideAiPanel();
     if (!suppliers.length) {
       const tr = emptyRow.cloneNode(true);
       tr.hidden = false;
@@ -263,6 +329,171 @@
     });
   }
 
+  // ---------- score sorting ----------
+
+  const scoreHeader = document.getElementById('scoreHeader');
+  let scoreSortDir = null; // null | 'asc' | 'desc'
+
+  scoreHeader.addEventListener('click', () => {
+    if (!lastSuppliers.length) return;
+    scoreSortDir = scoreSortDir === 'desc' ? 'asc' : scoreSortDir === 'asc' ? null : 'desc';
+    scoreHeader.dataset.dir = scoreSortDir || '';
+    const sorted = lastSuppliers.slice();
+    if (scoreSortDir) {
+      const mul = scoreSortDir === 'desc' ? -1 : 1;
+      sorted.sort((a, b) => {
+        // Suppliers without a score sort to the bottom regardless of
+        // direction: "no score" is not the same thing as "lowest score".
+        const sa = a.score === null || a.score === undefined ? null : Number(a.score);
+        const sb = b.score === null || b.score === undefined ? null : Number(b.score);
+        if (sa === null && sb === null) return 0;
+        if (sa === null) return 1;
+        if (sb === null) return -1;
+        return (sa - sb) * mul;
+      });
+    }
+    renderSuppliers(sorted);
+  });
+
+  // ---------- CSV export (client-side, exports what's on screen) ----------
+
+  const csvExportBtn = document.getElementById('csvExportBtn');
+
+  function csvCell(value) {
+    let s = value === null || value === undefined ? '' : String(value);
+    // Formula-injection guard: Excel/LibreOffice run a cell starting with
+    // =, +, -, @, tab or CR as a formula. The values here (names, delivery
+    // text, phone numbers) come straight from scraped pages and 2ГИС, i.e.
+    // from the supplier, not from us — prefix with a quote to force text,
+    // same trick spreadsheets themselves use to escape user input.
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  csvExportBtn.addEventListener('click', () => {
+    const columns = [
+      ['name', 'Поставщик'],
+      ['score', 'Скоринг'],
+      ['category', 'Категория'],
+      ['city', 'Город'],
+      ['address', 'Адрес'],
+      ['price_from', 'Цена'],
+      ['price_currency', 'Валюта'],
+      ['price_approximate', 'Цена ориентировочная'],
+      ['rating', 'Рейтинг'],
+      ['certificates', 'Сертификаты'],
+      ['delivery', 'Доставка'],
+      ['service_region', 'Регион работы'],
+      ['source', 'Источник'],
+      ['phone', 'Телефон'],
+      ['website', 'Сайт'],
+    ];
+    const rows = [columns.map(([, label]) => csvCell(label)).join(';')];
+    for (const s of lastSuppliers) {
+      rows.push(columns.map(([key]) => {
+        let v = s[key];
+        if (key === 'price_approximate') v = v ? 'да' : 'нет';
+        // certificates/delivery/service_region are objects per the field
+        // contract ({name, source_url} / {text, source_url}) — unwrap to
+        // the text a human reads, same fields the drawer now renders.
+        if (key === 'certificates' && Array.isArray(v)) {
+          v = v.map(c => c && c.name).filter(Boolean).join(', ');
+        }
+        if ((key === 'delivery' || key === 'service_region') && v && typeof v === 'object') {
+          v = v.text || '';
+        }
+        return csvCell(v);
+      }).join(';'));
+    }
+    // \ufeff: Excel on Windows guesses the wrong encoding for Cyrillic
+    // without a UTF-8 BOM.
+    const blob = new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `suppliers-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  // ---------- AI summary (honest states: unavailable / fallback model) ----------
+
+  const MAX_SUMMARY_SUPPLIERS = 20;
+  let lastSuppliers = [];
+
+  const aiSummaryBtn = document.getElementById('aiSummaryBtn');
+  const aiPanel = document.getElementById('aiPanel');
+  const aiPanelBody = document.getElementById('aiPanelBody');
+
+  function hideAiPanel() {
+    aiPanel.hidden = true;
+    aiPanel.className = 'ai-panel';
+    aiPanelBody.innerHTML = '';
+  }
+
+  document.getElementById('aiPanelClose').addEventListener('click', hideAiPanel);
+
+  function setAiPanel(kind, nodes) {
+    aiPanel.hidden = false;
+    aiPanel.className = 'ai-panel' + (kind ? ` ai-panel--${kind}` : '');
+    aiPanelBody.innerHTML = '';
+    for (const n of nodes) aiPanelBody.appendChild(n);
+  }
+
+  function textNode(tag, text, className) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  aiSummaryBtn.addEventListener('click', async () => {
+    const ids = lastSuppliers.slice(0, MAX_SUMMARY_SUPPLIERS).map(s => s.supplier_id);
+    if (!ids.length) return;
+
+    aiSummaryBtn.disabled = true;
+    const spinner = document.createElement('span');
+    spinner.className = 'ai-panel__spinner';
+    setAiPanel(null, [textNode('p', 'Готовлю сравнение…'), spinner]);
+
+    try {
+      const data = await getJSON('/api/summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ supplier_ids: ids }),
+      });
+
+      const nodes = [textNode('p', data.summary)];
+      const telemetry = data.telemetry || {};
+      const provider = telemetry.provider || '';
+
+      // Honest, jargon-free notice when something other than the primary
+      // assistant answered. We don't know the exact "primary" name from the
+      // client, so anything that isn't the mock/default counts as worth a
+      // one-line mention rather than silently swapping behaviour on the user.
+      if (provider && provider !== 'mock' && provider !== 'minimax') {
+        nodes.push(textNode(
+          'p',
+          'Сравнение подготовил резервный помощник вместо основного — по содержанию оно не хуже, иногда чуть дольше.',
+          'ai-panel__note ai-panel__note--fallback',
+        ));
+      }
+      setAiPanel(null, nodes);
+    } catch (err) {
+      // The backend has no structured "LLM is down" response yet (tracked
+      // separately) — any failure here (quota, timeout, upstream error)
+      // reaches us as a plain fetch error, so we show one honest message
+      // rather than guessing at a cause we can't actually tell apart.
+      setAiPanel('down', [
+        textNode('p', 'ИИ-сравнение сейчас недоступно. Таблица выше — обычные данные без объяснений от ИИ.'),
+      ]);
+    } finally {
+      aiSummaryBtn.disabled = false;
+    }
+  });
+
   function bannerForOutcome(data) {
     if (data.degraded) {
       if (data.reason && data.reason.includes('Лимит')) return [data.reason, 'degraded'];
@@ -284,6 +515,8 @@
     submitBtn.textContent = 'Ищу…';
     setBanner(null);
     skeletonRows(4);
+    scoreSortDir = null;
+    scoreHeader.dataset.dir = '';
 
     const params = new URLSearchParams({ q, source, limit: '50' });
     if (city) params.set('city', city);
@@ -313,6 +546,10 @@
   const drawerName = document.getElementById('drawerName');
   const drawerCategory = document.getElementById('drawerCategory');
   const drawerFacts = document.getElementById('drawerFacts');
+  const whyContactSection = document.getElementById('whyContactSection');
+  const whyContactText = document.getElementById('whyContactText');
+  const scoreFactorsSection = document.getElementById('scoreFactorsSection');
+  const scoreFactorsList = document.getElementById('scoreFactorsList');
   const offersBody = document.getElementById('offersBody');
   const offersEmpty = document.getElementById('offersEmpty');
   const notesList = document.getElementById('notesList');
@@ -362,6 +599,10 @@
     drawerName.textContent = 'Загрузка…';
     drawerCategory.textContent = '';
     drawerFacts.innerHTML = '';
+    whyContactSection.hidden = true;
+    whyContactText.textContent = '';
+    scoreFactorsSection.hidden = true;
+    scoreFactorsList.innerHTML = '';
     offersBody.innerHTML = '';
     notesList.innerHTML = '';
     offersEmpty.hidden = true;
@@ -372,21 +613,72 @@
       drawerName.textContent = s.name || '—';
       drawerCategory.textContent = s.category || 'без категории';
 
+      if (s.why_contact) {
+        whyContactSection.hidden = false;
+        whyContactText.textContent = s.why_contact;
+      }
+
       fact('Город', textOrNA(s.city));
       fact('Адрес', textOrNA(s.address));
+      fact('Регион работы', sourcedTextNode(s.service_region));
       fact('Телефон', textOrNA(s.phone));
 
-      if (s.website) {
-        const a = document.createElement('a');
-        a.href = s.website; a.textContent = s.website;
-        a.target = '_blank'; a.rel = 'noopener noreferrer nofollow';
-        fact('Сайт', a);
-      } else {
-        fact('Сайт', NA());
-      }
+      fact('Сайт', linkNode(s.website, s.website));
 
       fact('Рейтинг', s.rating !== null && s.rating !== undefined
         ? textOrNA(Number(s.rating).toFixed(1)) : NA());
+
+      fact('Скоринг', scoreNode(s.score, 'start'));
+
+      if (Array.isArray(s.score_factors) && s.score_factors.length) {
+        scoreFactorsSection.hidden = false;
+        for (const f of s.score_factors) {
+          if (!f) continue;
+          const max = Number(f.max) || 0;
+          const points = Math.max(0, Math.min(max, Number(f.points) || 0));
+          const li = document.createElement('li');
+          if (points === 0) li.className = 'is-zero';
+          const label = document.createElement('span');
+          label.className = 'score-factors__label';
+          label.textContent = f.label || f.key || 'фактор';
+          const bar = document.createElement('span');
+          bar.className = 'score-factors__bar';
+          const fill = document.createElement('span');
+          fill.className = 'score-factors__bar-fill';
+          fill.style.width = (max ? (points / max) * 100 : 0) + '%';
+          bar.appendChild(fill);
+          const value = document.createElement('span');
+          value.className = 'score-factors__value';
+          value.textContent = `${points} из ${max}`;
+          li.append(label, bar, value);
+          scoreFactorsList.appendChild(li);
+        }
+      }
+
+      if (Array.isArray(s.certificates) && s.certificates.length) {
+        const wrap = document.createElement('span');
+        wrap.className = 'tags';
+        for (const cert of s.certificates) {
+          if (!cert || !cert.name) continue;
+          const tag = document.createElement('span');
+          tag.className = 'tag';
+          const href = safeHref(cert.source_url);
+          if (href) {
+            const a = document.createElement('a');
+            a.href = href; a.textContent = cert.name;
+            a.target = '_blank'; a.rel = 'noopener noreferrer nofollow';
+            tag.appendChild(a);
+          } else {
+            tag.textContent = cert.name;
+          }
+          wrap.appendChild(tag);
+        }
+        fact('Сертификаты', wrap.childElementCount ? wrap : NA());
+      } else {
+        fact('Сертификаты', NA());
+      }
+
+      fact('Доставка', sourcedTextNode(s.delivery));
 
       const priceWrap = document.createElement('span');
       const money = fmtMoney(s.price_from, s.price_currency);
