@@ -78,14 +78,20 @@ def certificate(name: str, source_url: str | None = None) -> dict[str, Any]:
     """A certificate. Without a source it is not shown."""
     if not name or not name.strip():
         return {}
-    return {"name": name.strip(), "source_url": source_url or ""}
+    if not source_url or not source_url.strip():
+        # A certificate we cannot point at is not shown.
+        return {}
+    return {"name": name.strip(), "source_url": source_url.strip()}
 
 
 def sourced_text(text: str | None, source_url: str | None = None) -> dict[str, Any] | None:
     """A text value with its source. Without a source it is not shown."""
     if not text or not text.strip():
         return None
-    return {"text": text.strip(), "source_url": source_url or ""}
+    if not source_url or not source_url.strip():
+        # @product: a value that cannot be confirmed by a source is not shown.
+        return None
+    return {"text": text.strip(), "source_url": source_url.strip()}
 
 
 def clamp_why_contact(text: str | None) -> str | None:

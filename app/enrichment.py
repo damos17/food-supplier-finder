@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from .facts import Fact, extract_facts
 from .fetching import UnsafeURLError, apply_crawl_rules, safe_fetch
 
 log = logging.getLogger(__name__)
@@ -183,3 +184,27 @@ async def enrich_from_site(site_url: str, provider, supplier_name: str,
 
     contacts = extract_contacts(html, final_url)
     return await verify_contacts(contacts, provider, supplier_name)
+
+
+async def read_facts_from_site(site_url: str,
+                               timeout: float = 10.0) -> list[Fact]:
+    """Read the product facts from a supplier's own site.
+
+    The same crawl rules apply as for the contacts: only clean catalogue URLs
+    are fetched, and a blocked or failing URL yields no facts rather than an
+    error. A fact without a source is never returned, so an empty list means
+    "the site did not state it".
+    """
+    try:
+        url = apply_crawl_rules(site_url, FORBIDDEN_PATH_MARKERS)
+    except UnsafeURLError as exc:
+        log.info("skip facts for %s: %s", site_url, exc)
+        return []
+
+    try:
+        html, final_url = await safe_fetch(url, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - facts are optional
+        log.info("facts fetch failed for %s: %s", site_url, exc)
+        return []
+
+    return extract_facts(html, final_url)

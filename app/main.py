@@ -30,11 +30,13 @@ from .adapters.base import AdapterRegistry
 from .adapters.satom import SatomAdapter, SatomLiveAdapter
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
 from .budget import BudgetManager
-from .enrichment import enrich_from_site
+from .enrichment import enrich_from_site, read_facts_from_site
 from .geo import list_cities, resolve_city
-from .llm import build_provider, build_summarizer_prompt
+from .llm import MockLLMProvider, build_provider, build_summarizer_prompt
 from .llm_fallback import FallbackLLMProvider, LLMUnavailable, build_provider_chain
 from .logging_utils import install_masking_filter, mask_secrets, quiet_third_party_loggers
+from .product import with_product_fields
+from .scoring import build_why_contact_prompt
 from .search import SearchService
 from .store import SQLiteStore
 
@@ -310,14 +312,77 @@ async def search(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     payload = mask_secrets(outcome.to_payload())
+    # Every supplier carries the product fields. The facts come from the
+    # supplier's own site and were read during enrichment.
+    store: SQLiteStore = app.state.store
+    rows = payload.get("suppliers") or []
+    supplier_ids = [row.get("supplier_id", "") for row in rows]
+    facts = store.facts_for_suppliers(supplier_ids)
+    enriched = with_product_fields(rows, facts)
+
+    # The one field the LLM writes. It is only asked for when there is
+    # something to say and a budget slot is available; a failure leaves the
+    # field null and the rest of the answer untouched.
+    if enriched and not payload.get("degraded"):
+        why = await _why_contact_for(enriched, request)
+        if why:
+            for row in enriched:
+                line = why.get(row.get("supplier_id", ""))
+                if line:
+                    row["why_contact"] = line
+
+    payload["suppliers"] = enriched
     return JSONResponse(status_code=200, content=payload)
+
+
+async def _why_contact_for(
+    suppliers: list[dict[str, Any]],
+    request: Request,
+) -> dict[str, str]:
+    """Ask the LLM why to contact the top suppliers.
+
+    The LLM budget is respected: no slot, no question. The request never
+    fails because of this - an unavailable provider leaves the field null.
+    """
+    from .why_contact import build_why_contact, parse_why_contact
+
+    budget: BudgetManager = app.state.budget
+    ip = client_ip(request)
+    token = owner_token(request)
+    provider = app.state.llm
+
+    # The mock provider returns prose, not the JSON this field needs. Asking
+    # it would spend a budget slot for an answer that cannot be used.
+    if isinstance(provider, MockLLMProvider):
+        return {}
+
+    def take_slot() -> bool:
+        return budget.reserve_llm(ip, token).allowed
+
+    try:
+        if isinstance(provider, FallbackLLMProvider):
+            # The chain takes a slot per provider attempt and returns the
+            # raw answer, which is parsed here.
+            raw = await provider.summarize(
+                build_why_contact_prompt(suppliers), slot=take_slot
+            )
+            return parse_why_contact(raw, suppliers)
+
+        if not take_slot():
+            return {}
+        return await build_why_contact(suppliers, provider)
+    except Exception as exc:  # noqa: BLE001 - the line is optional
+        log.warning("why_contact failed: %s", type(exc).__name__)
+        return {}
 
 
 @app.get("/api/suppliers")
 def suppliers(city: str | None = Query(default=None, max_length=100),
                category: str | None = Query(default=None, max_length=100)) -> dict[str, Any]:
     store: SQLiteStore = app.state.store
-    return {"suppliers": store.list_suppliers(city=city, category=category)}
+    rows = store.list_suppliers(city=city, category=category)
+    facts = store.facts_for_suppliers([row.get("supplier_id", "") for row in rows])
+    return {"suppliers": with_product_fields(rows, facts)}
 
 
 @app.get("/api/suppliers/{supplier_id}")
@@ -326,8 +391,9 @@ def supplier_detail(supplier_id: str, request: Request) -> dict[str, Any]:
     supplier = store.get_supplier(supplier_id)
     if not supplier:
         raise HTTPException(status_code=404, detail="supplier not found")
+    facts = store.list_facts(supplier_id)
     return {
-        "supplier": supplier,
+        "supplier": with_product_fields([supplier], {supplier_id: facts})[0],
         "offers": store.list_offers(supplier_id),
         "contacts": store.list_contacts(supplier_id),
         "notes": store.list_notes(supplier_id, session_id=note_session(request)),
@@ -388,9 +454,15 @@ async def enrich(request: Request) -> dict[str, Any]:
                 "supplier_id": supplier_id,
                 **contact.to_row(),
             })
+        # The product facts come from the same page, so they are read in the
+        # same pass: no second request to the supplier's site.
+        facts = await read_facts_from_site(site)
+        for fact in facts:
+            store.upsert_fact(fact.to_row(supplier_id))
         enriched.append({
             "supplier_id": supplier_id,
             "contacts": [c.to_row() for c in contacts],
+            "facts": [f.to_row(supplier_id) for f in facts],
         })
 
     budget.consume(ip)

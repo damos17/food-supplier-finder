@@ -72,6 +72,19 @@ CREATE TABLE IF NOT EXISTS contacts (
     created_at   TEXT NOT NULL
 );
 
+-- Facts read from a supplier's own site. Each row keeps the URL it came
+-- from: a value without a source is not shown.
+CREATE TABLE IF NOT EXISTS supplier_facts (
+    fact_id     TEXT PRIMARY KEY,
+    supplier_id TEXT NOT NULL REFERENCES suppliers(supplier_id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    source_url  TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_facts_supplier ON supplier_facts(supplier_id);
+
 CREATE TABLE IF NOT EXISTS note_counters (
     scope        TEXT NOT NULL,
     scope_value  TEXT NOT NULL,
@@ -256,6 +269,56 @@ class SQLiteStore:
                 (supplier_id,),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    # -- supplier facts -----------------------------------------------------
+    def upsert_fact(self, fact: dict[str, Any]) -> None:
+        """Store one fact read from a supplier's site, with its source."""
+        from datetime import datetime, timezone
+
+        columns = ["fact_id", "supplier_id", "kind", "value", "source_url", "created_at"]
+        now = datetime.now(timezone.utc).isoformat()
+        values = [fact.get(col, now if col == "created_at" else None) for col in columns]
+        placeholders = ", ".join("?" for _ in columns)
+        updates = ", ".join(
+            f"{col}=excluded.{col}"
+            for col in columns
+            if col not in ("fact_id", "created_at")
+        )
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO supplier_facts ({', '.join(columns)}) VALUES ({placeholders}) "
+                f"ON CONFLICT(fact_id) DO UPDATE SET {updates}",
+                values,
+            )
+
+    def list_facts(self, supplier_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT kind, value, source_url FROM supplier_facts "
+                "WHERE supplier_id = ? ORDER BY kind, value",
+                (supplier_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def facts_for_suppliers(self, supplier_ids: list[str]) -> dict[str, list[dict]]:
+        """Facts for several suppliers at once, keyed by supplier id."""
+        if not supplier_ids:
+            return {}
+        out: dict[str, list[dict]] = {}
+        with self._connect() as conn:
+            placeholders = ", ".join("?" for _ in supplier_ids)
+            rows = conn.execute(
+                "SELECT supplier_id, kind, value, source_url FROM supplier_facts "
+                f"WHERE supplier_id IN ({placeholders}) ORDER BY kind, value",
+                supplier_ids,
+            ).fetchall()
+        for row in rows:
+            out.setdefault(row["supplier_id"], []).append({
+                "kind": row["kind"],
+                "value": row["value"],
+                "source_url": row["source_url"],
+            })
+        return out
 
     # -- notes --------------------------------------------------------------
     def add_note(self, note_id: str, supplier_id: str | None, body: str, author: str | None,
