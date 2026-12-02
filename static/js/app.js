@@ -164,6 +164,40 @@
     return currency ? `${n} ${currency}` : n;
   }
 
+  // Only http(s) may ever reach an href: these values (website, source_url)
+  // come from scraped pages and 2ГИС, not from us. CSP's script-src with no
+  // unsafe-inline already blocks a javascript: URL from running, but that is
+  // a second line of defence, not the one to rely on.
+  function safeHref(url) {
+    if (!url) return null;
+    try {
+      const parsed = new URL(url, window.location.href);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function linkNode(text, url, fallbackText) {
+    const href = safeHref(url);
+    if (!href) return textOrNA(fallbackText !== undefined ? fallbackText : text);
+    const a = document.createElement('a');
+    a.href = href;
+    a.textContent = text;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer nofollow';
+    return a;
+  }
+
+  // delivery/service_region are {text, source_url} per the field contract —
+  // render the text, link it to its source when there is one, never show
+  // the object itself (that's the designer/product-fields-v1 bug @backend
+  // found: textContent = object renders as "[object Object]").
+  function sourcedTextNode(value) {
+    if (!value || typeof value !== 'object' || !value.text) return NA();
+    return linkNode(value.text, value.source_url, value.text);
+  }
+
   // Score scale assumed 0-100 per the field contract (score, score_factors,
   // why_contact) until @backend's schema commit says otherwise — null-safe
   // either way, same as every other optional field in this app.
@@ -242,15 +276,17 @@
       const bits = [];
       if (supplier.phone) bits.push(supplier.phone);
       contactsCell.textContent = bits.join(' · ');
-      if (supplier.website) {
+      const websiteHref = safeHref(supplier.website);
+      if (websiteHref) {
         if (bits.length) contactsCell.appendChild(document.createTextNode(' · '));
         const a = document.createElement('a');
-        a.href = supplier.website;
+        a.href = websiteHref;
         a.textContent = 'сайт';
         a.target = '_blank';
         a.rel = 'noopener noreferrer nofollow';
         contactsCell.appendChild(a);
       }
+      if (!bits.length && !websiteHref) contactsCell.appendChild(NA());
     } else {
       contactsCell.appendChild(NA());
     }
@@ -324,7 +360,13 @@
   const csvExportBtn = document.getElementById('csvExportBtn');
 
   function csvCell(value) {
-    const s = value === null || value === undefined ? '' : String(value);
+    let s = value === null || value === undefined ? '' : String(value);
+    // Formula-injection guard: Excel/LibreOffice run a cell starting with
+    // =, +, -, @, tab or CR as a formula. The values here (names, delivery
+    // text, phone numbers) come straight from scraped pages and 2ГИС, i.e.
+    // from the supplier, not from us — prefix with a quote to force text,
+    // same trick spreadsheets themselves use to escape user input.
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
 
@@ -351,7 +393,15 @@
       rows.push(columns.map(([key]) => {
         let v = s[key];
         if (key === 'price_approximate') v = v ? 'да' : 'нет';
-        if (key === 'certificates' && Array.isArray(v)) v = v.join(', ');
+        // certificates/delivery/service_region are objects per the field
+        // contract ({name, source_url} / {text, source_url}) — unwrap to
+        // the text a human reads, same fields the drawer now renders.
+        if (key === 'certificates' && Array.isArray(v)) {
+          v = v.map(c => c && c.name).filter(Boolean).join(', ');
+        }
+        if ((key === 'delivery' || key === 'service_region') && v && typeof v === 'object') {
+          v = v.text || '';
+        }
         return csvCell(v);
       }).join(';'));
     }
@@ -498,6 +548,8 @@
   const drawerFacts = document.getElementById('drawerFacts');
   const whyContactSection = document.getElementById('whyContactSection');
   const whyContactText = document.getElementById('whyContactText');
+  const scoreFactorsSection = document.getElementById('scoreFactorsSection');
+  const scoreFactorsList = document.getElementById('scoreFactorsList');
   const offersBody = document.getElementById('offersBody');
   const offersEmpty = document.getElementById('offersEmpty');
   const notesList = document.getElementById('notesList');
@@ -549,6 +601,8 @@
     drawerFacts.innerHTML = '';
     whyContactSection.hidden = true;
     whyContactText.textContent = '';
+    scoreFactorsSection.hidden = true;
+    scoreFactorsList.innerHTML = '';
     offersBody.innerHTML = '';
     notesList.innerHTML = '';
     offersEmpty.hidden = true;
@@ -566,38 +620,65 @@
 
       fact('Город', textOrNA(s.city));
       fact('Адрес', textOrNA(s.address));
-      fact('Регион работы', textOrNA(s.service_region));
+      fact('Регион работы', sourcedTextNode(s.service_region));
       fact('Телефон', textOrNA(s.phone));
 
-      if (s.website) {
-        const a = document.createElement('a');
-        a.href = s.website; a.textContent = s.website;
-        a.target = '_blank'; a.rel = 'noopener noreferrer nofollow';
-        fact('Сайт', a);
-      } else {
-        fact('Сайт', NA());
-      }
+      fact('Сайт', linkNode(s.website, s.website));
 
       fact('Рейтинг', s.rating !== null && s.rating !== undefined
         ? textOrNA(Number(s.rating).toFixed(1)) : NA());
 
       fact('Скоринг', scoreNode(s.score, 'start'));
 
+      if (Array.isArray(s.score_factors) && s.score_factors.length) {
+        scoreFactorsSection.hidden = false;
+        for (const f of s.score_factors) {
+          if (!f) continue;
+          const max = Number(f.max) || 0;
+          const points = Math.max(0, Math.min(max, Number(f.points) || 0));
+          const li = document.createElement('li');
+          if (points === 0) li.className = 'is-zero';
+          const label = document.createElement('span');
+          label.className = 'score-factors__label';
+          label.textContent = f.label || f.key || 'фактор';
+          const bar = document.createElement('span');
+          bar.className = 'score-factors__bar';
+          const fill = document.createElement('span');
+          fill.className = 'score-factors__bar-fill';
+          fill.style.width = (max ? (points / max) * 100 : 0) + '%';
+          bar.appendChild(fill);
+          const value = document.createElement('span');
+          value.className = 'score-factors__value';
+          value.textContent = `${points} из ${max}`;
+          li.append(label, bar, value);
+          scoreFactorsList.appendChild(li);
+        }
+      }
+
       if (Array.isArray(s.certificates) && s.certificates.length) {
         const wrap = document.createElement('span');
         wrap.className = 'tags';
         for (const cert of s.certificates) {
+          if (!cert || !cert.name) continue;
           const tag = document.createElement('span');
           tag.className = 'tag';
-          tag.textContent = cert;
+          const href = safeHref(cert.source_url);
+          if (href) {
+            const a = document.createElement('a');
+            a.href = href; a.textContent = cert.name;
+            a.target = '_blank'; a.rel = 'noopener noreferrer nofollow';
+            tag.appendChild(a);
+          } else {
+            tag.textContent = cert.name;
+          }
           wrap.appendChild(tag);
         }
-        fact('Сертификаты', wrap);
+        fact('Сертификаты', wrap.childElementCount ? wrap : NA());
       } else {
         fact('Сертификаты', NA());
       }
 
-      fact('Доставка', textOrNA(s.delivery));
+      fact('Доставка', sourcedTextNode(s.delivery));
 
       const priceWrap = document.createElement('span');
       const money = fmtMoney(s.price_from, s.price_currency);
