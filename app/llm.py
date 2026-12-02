@@ -14,7 +14,7 @@ import os
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -24,11 +24,20 @@ from .logging_utils import mask_secrets
 class LLMProvider(ABC):
     """Provider contract: summarise a supplier set into a short comparison."""
 
+    # Name reported in telemetry. The front end keys off these exact strings
+    # to decide whether to show the "fallback assistant" note.
+    name: str = "unknown"
+
     def __init__(self) -> None:
         self.last_telemetry: dict[str, Any] = {}
 
     @abstractmethod
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
+        """Summarise into a short comparison.
+
+        `slot` is an optional callback the chain uses to take a budget slot
+        before each provider attempt. Plain providers ignore it.
+        """
         raise NotImplementedError
 
 
@@ -37,7 +46,7 @@ class MockLLMProvider(LLMProvider):
 
     name = "mock"
 
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
         count = prompt.count("name=")
         summary = (
@@ -67,7 +76,7 @@ class MiniMaxProvider(LLMProvider):
         LLMProvider.__init__(self)
         self.name = "minimax"
 
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(

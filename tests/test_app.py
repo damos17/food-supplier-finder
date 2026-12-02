@@ -261,6 +261,226 @@ def test_summary_404_for_unknown_supplier():
         assert response.status_code == 404
 
 
+# --- summary endpoint: LLM failures ----------------------------------------
+def _isolated_app(tmp_path, monkeypatch):
+    """An app instance with its own database and budgets.
+
+    The suite's default app shares one SQLite file, so the daily counters
+    accumulate across tests. These tests need their own store, otherwise one
+    test's searches starve the next one.
+
+    The store and the budget are injected *after* the client context is
+    entered: the app's lifespan recreates both from the environment on start,
+    so anything set before that would be overwritten.
+    """
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.budget import BudgetManager
+    from app.store import SQLiteStore
+
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "summary.db"))
+    return TestClient(app)
+
+
+def _isolated_state(app, tmp_path):
+    """Own store and generous budgets for the app currently running."""
+    from app.budget import BudgetManager
+    from app.store import SQLiteStore
+
+    store = SQLiteStore(str(tmp_path / "summary.db"))
+    budget = BudgetManager(store, daily_total=1000, daily_per_ip=1000,
+                           daily_llm_total=1000, daily_llm_per_ip=1000)
+    app.state.store = store
+    app.state.budget = budget
+    return store, budget
+
+
+def _seed_supplier(store, supplier_id: str = "test:1") -> None:
+    """Put one supplier into the store so /api/summary finds it."""
+    store.upsert_supplier({
+        "supplier_id": supplier_id,
+        "name": "Тестовый поставщик",
+        "category": "Продукты питания",
+        "city": "Алматы",
+        "address": "Алматы, ул. Тестовая, 1",
+        "latitude": 43.2514,
+        "longitude": 76.8897,
+        "rating": 4.4,
+        "price_from": 1250,
+        "price_currency": "KZT",
+        "price_approximate": 1,
+        "source": "test",
+        "updated_at": "2026-12-01T00:00:00Z",
+    })
+
+
+def test_summary_returns_503_when_the_llm_is_unavailable(tmp_path, monkeypatch):
+    """@qa reproduced a bare 500 with no body; the answer must be 503 + text."""
+    from app.main import app
+    from app.llm_fallback import LLMUnavailable
+
+    class DeadProvider:
+        name = "minimax"
+
+        async def summarize(self, prompt):
+            raise LLMUnavailable("minimax", "HTTP 429")
+
+    client = _isolated_app(tmp_path, monkeypatch)
+    original_llm = app.state.llm
+    try:
+        with client:
+            store, _budget = _isolated_state(app, tmp_path)
+            _seed_supplier(store)
+            app.state.llm = DeadProvider()
+            response = client.post(
+                "/api/summary", json={"supplier_ids": ["test:1"]},
+            )
+    finally:
+        app.state.llm = original_llm
+
+    assert response.status_code == 503
+    assert response.headers["content-type"].startswith("application/json")
+    assert "недоступно" in response.json()["detail"]
+
+
+def test_summary_503_body_leaks_no_url_or_key(tmp_path, monkeypatch):
+    """@security: no base URL, no key, no provider body in the response."""
+    from app.main import app
+    from app.llm_fallback import LLMUnavailable
+
+    class LeakyProvider:
+        name = "minimax"
+
+        async def summarize(self, prompt):
+            raise LLMUnavailable("minimax", "HTTP 500")
+
+    client = _isolated_app(tmp_path, monkeypatch)
+    original_llm = app.state.llm
+    try:
+        with client:
+            store, _budget = _isolated_state(app, tmp_path)
+            _seed_supplier(store)
+            app.state.llm = LeakyProvider()
+            response = client.post(
+                "/api/summary", json={"supplier_ids": ["test:1"]},
+            )
+    finally:
+        app.state.llm = original_llm
+
+    body = response.text
+    assert "://" not in body
+    assert "minimax.io" not in body
+    assert "opencode.ai" not in body
+
+
+def test_summary_503_does_not_consume_the_search_budget(tmp_path, monkeypatch):
+    """A failed LLM call must not burn a live-search slot."""
+    from app.main import app
+    from app.llm_fallback import LLMUnavailable
+
+    class DeadProvider:
+        name = "minimax"
+
+        async def summarize(self, prompt):
+            raise LLMUnavailable("minimax", "HTTP 429")
+
+    client = _isolated_app(tmp_path, monkeypatch)
+    original_llm = app.state.llm
+    try:
+        with client:
+            store, budget = _isolated_state(app, tmp_path)
+            _seed_supplier(store)
+            app.state.llm = DeadProvider()
+            client.post("/api/summary", json={"supplier_ids": ["test:1"]})
+    finally:
+        app.state.llm = original_llm
+
+    assert budget.usage()["total_used"] == 0
+
+
+def test_summary_telemetry_names_the_provider_that_answered(tmp_path, monkeypatch):
+    """@designer keys the "fallback assistant" note off this exact field."""
+    from app.main import app
+    from app.llm_fallback import PROVIDER_OPENCODE_GO
+
+    class FallbackProvider:
+        name = PROVIDER_OPENCODE_GO
+        last_telemetry = {
+            "provider": PROVIDER_OPENCODE_GO,
+            "model": "minimax-m3.1-flash",
+            "latency_ms": 1.0,
+        }
+
+        async def summarize(self, prompt):
+            return "сравнение от резервного помощника"
+
+    client = _isolated_app(tmp_path, monkeypatch)
+    original_llm = app.state.llm
+    try:
+        with client:
+            store, _budget = _isolated_state(app, tmp_path)
+            _seed_supplier(store)
+            app.state.llm = FallbackProvider()
+            response = client.post(
+                "/api/summary", json={"supplier_ids": ["test:1"]},
+            )
+    finally:
+        app.state.llm = original_llm
+
+    assert response.status_code == 200
+    assert response.json()["telemetry"]["provider"] == PROVIDER_OPENCODE_GO
+
+
+# --- summary endpoint: LLM budget ------------------------------------------
+def test_summary_429_when_the_llm_daily_limit_is_exhausted(tmp_path, monkeypatch):
+    """The LLM budget is separate from the live-search budget."""
+    client = _isolated_app(tmp_path, monkeypatch)
+    with client:
+        store, budget = _isolated_state(app_state_app(), tmp_path)
+        _seed_supplier(store)
+        budget.daily_llm_total = 0
+        response = client.post(
+            "/api/summary", json={"supplier_ids": ["test:1"]},
+        )
+
+    assert response.status_code == 429
+    assert "Лимит ИИ-запросов исчерпан" in response.json()["detail"]
+
+
+def app_state_app():
+    from app.main import app
+    return app
+
+
+def test_summary_succeeds_while_the_llm_budget_has_room(tmp_path, monkeypatch):
+    """The new LLM budget must not break the normal path."""
+    from app.main import app
+    from app.llm_fallback import PROVIDER_OPENCODE_GO
+
+    class OkProvider:
+        name = PROVIDER_OPENCODE_GO
+        last_telemetry = {"provider": PROVIDER_OPENCODE_GO, "model": "m"}
+
+        async def summarize(self, prompt):
+            return "сравнение"
+
+    client = _isolated_app(tmp_path, monkeypatch)
+    original_llm = app.state.llm
+    try:
+        with client:
+            store, budget = _isolated_state(app, tmp_path)
+            _seed_supplier(store)
+            app.state.llm = OkProvider()
+            response = client.post(
+                "/api/summary", json={"supplier_ids": ["test:1"]},
+            )
+    finally:
+        app.state.llm = original_llm
+
+    assert response.status_code == 200
+    assert budget.usage()["total_used"] == 1
+
+
 # --- notes ----------------------------------------------------------------
 def test_note_rate_limit_blocks_after_limit(store):
     assert store.check_note_rate("s1", "1.1.1.1", 3) is True
@@ -359,11 +579,16 @@ def test_owner_token_read_from_authorization_header():
     assert owner_token(request) == "secret-token"
 
 
-def test_owner_token_falls_back_to_legacy_header():
+def test_legacy_owner_token_header_is_rejected():
+    """The X-Owner-Token fallback is gone on purpose.
+
+    Caddy does not redact custom headers, so that path wrote the token
+    into the access log in clear text. One way in: Authorization.
+    """
     from app.main import owner_token
 
     request = _request("127.0.0.1", None, headers=[(b"x-owner-token", b"legacy-token")])
-    assert owner_token(request) == "legacy-token"
+    assert owner_token(request) is None
 
 
 def test_no_owner_token_when_authorization_is_not_bearer():
@@ -591,4 +816,71 @@ def test_mode_live_with_key_registers_live_adapter(monkeypatch):
     with TestClient(app) as client:
         names = [s["name"] for s in client.get("/api/sources").json()["sources"]]
         assert "2gis-live" in names
+
+# --- watermark, CSP, .env --------------------------------------------------
+def test_watermark_is_present_in_health_and_headers():
+    from fastapi.testclient import TestClient
+    from app.main import BUILD_WATERMARK, app
+
+    with TestClient(app) as client:
+        body = client.get("/health").json()
+        assert body["watermark"] == BUILD_WATERMARK
+        response = client.get("/health")
+        assert response.headers["X-Build-Watermark"] == BUILD_WATERMARK
+
+
+def test_watermark_is_present_in_openapi_info():
+    from fastapi.testclient import TestClient
+    from app.main import BUILD_WATERMARK, app
+
+    with TestClient(app) as client:
+        schema = client.get("/openapi.json").json()
+        assert schema["info"]["x-build-watermark"] == BUILD_WATERMARK
+        assert schema["info"]["x-evaluation-build"] is True
+
+
+def test_csp_has_no_unsafe_inline():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        csp = client.get("/health").headers["Content-Security-Policy"]
+        assert "unsafe-inline" not in csp
+        assert "script-src 'self'" in csp
+        assert "style-src 'self'" in csp
+        assert "font-src 'self'" in csp
+
+
+def test_env_file_is_loaded_from_disk(tmp_path, monkeypatch):
+    """A local run reads .env, so the owner token is present without
+    the operator having to source it by hand."""
+    import os
+
+    from app.main import load_env_file
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("OWNER_TOKEN=from-file\n", encoding="utf-8")
+
+    monkeypatch.delenv("OWNER_TOKEN", raising=False)
+    monkeypatch.setenv("FSF_ENV_FILE", str(env_path))
+
+    load_env_file()
+    assert os.environ.get("OWNER_TOKEN") == "from-file"
+    monkeypatch.delenv("OWNER_TOKEN", raising=False)
+
+
+def test_real_environment_wins_over_env_file(tmp_path, monkeypatch):
+    """A variable already in the environment is not overridden by .env."""
+    import os
+
+    from app.main import load_env_file
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("OWNER_TOKEN=from-file\n", encoding="utf-8")
+
+    monkeypatch.setenv("FSF_ENV_FILE", str(env_path))
+    monkeypatch.setenv("OWNER_TOKEN", "from-environment")
+
+    load_env_file()
+    assert os.environ.get("OWNER_TOKEN") == "from-environment"
 

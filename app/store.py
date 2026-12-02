@@ -413,6 +413,54 @@ class SQLiteStore:
                 (scope, scope_value, bucket_date),
             )
 
+    def counter_reserve(
+        self,
+        bucket_date: str,
+        limits: list[tuple[str, str, int]],
+        amount: int = 1,
+    ) -> bool:
+        """Reserve one slot against every counter in `limits`, atomically.
+
+        Each entry is (scope, scope_value, limit). The reservation succeeds
+        only if EVERY counter is below its limit at the moment of the write.
+
+        The check and the increment happen in one statement per counter, so
+        two concurrent requests cannot both see "below the limit" and both
+        proceed. SQLite serialises the writes, and `rowcount` tells us
+        whether the guarded UPDATE actually matched a row.
+
+        If any counter is exhausted the whole reservation is rolled back, so
+        no slot is taken from one counter while another refuses.
+
+        Returns True when the slot was reserved.
+        """
+        with self._lock, self._connect() as conn:
+            # An explicit transaction: the rollback below must undo the
+            # counters that were already incremented.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for scope, scope_value, limit in limits:
+                    # Make sure the row exists so the guarded UPDATE below
+                    # has something to match.
+                    conn.execute(
+                        "INSERT INTO usage_counters (scope, scope_value, bucket_date, count) "
+                        "VALUES (?, ?, ?, 0) ON CONFLICT(scope, scope_value, bucket_date) DO NOTHING",
+                        (scope, scope_value, bucket_date),
+                    )
+                    cursor = conn.execute(
+                        "UPDATE usage_counters SET count = count + ? "
+                        "WHERE scope=? AND scope_value=? AND bucket_date=? AND count < ?",
+                        (amount, scope, scope_value, bucket_date, limit),
+                    )
+                    if cursor.rowcount == 0:
+                        conn.rollback()
+                        return False
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
+
 
 def _now_iso() -> str:
     from datetime import datetime, timezone

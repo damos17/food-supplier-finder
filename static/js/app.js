@@ -13,7 +13,9 @@
   };
 
   const ownerTokenKey = 'fsf_owner_token';
-  const getOwnerToken = () => localStorage.getItem(ownerTokenKey) || '';
+  // sessionStorage, not localStorage: the token does not outlive the tab,
+  // shrinking the window an XSS bug would have to steal it in.
+  const getOwnerToken = () => sessionStorage.getItem(ownerTokenKey) || '';
 
   function authHeaders() {
     const t = getOwnerToken();
@@ -32,7 +34,7 @@
     if (!hash.startsWith('#owner=')) return;
     const token = decodeURIComponent(hash.slice('#owner='.length)).trim();
     if (token) {
-      localStorage.setItem(ownerTokenKey, token);
+      sessionStorage.setItem(ownerTokenKey, token);
     }
     // Strip the fragment so the token does not stay in the address bar,
     // in the history, or in a copy-pasted link.
