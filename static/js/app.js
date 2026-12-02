@@ -12,6 +12,19 @@
     return s;
   };
 
+  // "Как пользоваться" opens by default on a first visit (@product's ask),
+  // but a visitor who already read it and closed it should not get it
+  // shoved back open on every reload.
+  (function restoreHowto() {
+    const howto = document.getElementById('howto');
+    if (!howto) return;
+    const saved = localStorage.getItem('fsf_howto_open');
+    if (saved === 'closed') howto.open = false;
+    howto.addEventListener('toggle', () => {
+      localStorage.setItem('fsf_howto_open', howto.open ? 'open' : 'closed');
+    });
+  })();
+
   const ownerTokenKey = 'fsf_owner_token';
   // sessionStorage, not localStorage: the token does not outlive the tab,
   // shrinking the window an XSS bug would have to steal it in.
@@ -397,7 +410,10 @@
         // contract ({name, source_url} / {text, source_url}) — unwrap to
         // the text a human reads, same fields the drawer now renders.
         if (key === 'certificates' && Array.isArray(v)) {
-          v = v.map(c => c && c.name).filter(Boolean).join(', ');
+          v = v
+            .filter(c => c && c.name)
+            .map(c => c.source_url ? `${c.name} (${c.source_url})` : c.name)
+            .join(', ');
         }
         if ((key === 'delivery' || key === 'service_region') && v && typeof v === 'object') {
           v = v.text || '';
