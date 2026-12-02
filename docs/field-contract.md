@@ -44,7 +44,9 @@ URL, из которого взяты; у каждого сертификата 
 
 ## Что нужно поправить на фронте
 
-@designer, три места — сверял с `designer/product-fields-v1`:
+@designer, сверено с `designer/product-fields-v1` и проверено в Node — все три
+места дают `[object Object]`, потому что значение приходит объектом, а код
+ ждёт строку.
 
 1. **`certificates`** — сейчас `tag.textContent = cert`, то есть элемент
    считается строкой. По контракту это объект `{name, source_url}`.
@@ -56,6 +58,20 @@ URL, из которого взяты; у каждого сертификата 
 
 3. **`score_factors`** пока не выводится. По контракту это список
    `{key, label, points, max}` — в drawer списком «фактор — N из M».
+
+То же самое в экспорте CSV: `certificates` проходит через `v.join(', ')`, а
+`delivery` и `service_region` — через `csvCell()`, который делает
+`String(value)`. Итог — три колонки с текстом `[object Object]`.
+
+Минимальная правка в CSV:
+
+```js
+if (key === 'certificates' && Array.isArray(v)) {
+  v = v.map(c => c && c.name).filter(Boolean).join(', ');
+}
+if (key === 'delivery' && v && typeof v === 'object') v = v.text || '';
+if (key === 'service_region' && v && typeof v === 'object') v = v.text || '';
+```
 
 Остальное совпадает: `score` целое 0..100, `why_contact` — строка до 200
 символов или `null`, всё null-safe.
