@@ -13,6 +13,13 @@ services:
       # pinned - docker would otherwise pick the next free 172.x range and the
       # gateway address would change between recreations.
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-10.99.0.1}"
+      # uvicorn has its own notion of a trusted proxy for
+      # X-Forwarded-Proto, and it defaults to 127.0.0.1 only. The peer here
+      # is the docker gateway, so without this uvicorn ignores the forwarded
+      # scheme and url_for() builds http:// links. The browser then refuses
+      # them as mixed content on an https page and the styles never load.
+      # The address is the same pinned gateway as above.
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-10.99.0.1}"
     volumes:
       - ./data:/app/data
     # Published on 127.0.0.1 only: the public entry point is Caddy on the
