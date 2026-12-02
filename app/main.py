@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .adapters.base import AdapterRegistry
+from .adapters.satu import SatuAdapter, SatuLiveAdapter
 from .adapters.satom import SatomAdapter, SatomLiveAdapter
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
 from .budget import BudgetManager
@@ -174,6 +175,14 @@ async def lifespan(app: FastAPI):
         registry.register(SatomLiveAdapter())
     else:
         registry.register(SatomAdapter())
+
+    # satu.kz is the source that actually covers Kazakhstan: satom only
+    # mirrors Russian cities. Both can be registered - the panel shows every
+    # source and the search merges the results.
+    if os.getenv("SATU_MODE", "fixture").lower() == "live":
+        registry.register(SatuLiveAdapter())
+    else:
+        registry.register(SatuAdapter())
 
     app.state.store = store
     app.state.budget = budget
@@ -426,7 +435,11 @@ async def enrich(request: Request) -> dict[str, Any]:
 
     budget: BudgetManager = app.state.budget
     ip = client_ip(request)
-    decision = budget.check(ip, owner_token(request))
+    token = owner_token(request)
+    # The slot is reserved before the first network call, not after the last
+    # one: a check followed by a consume lets parallel requests pass the
+    # check together and then all spend the same quota.
+    decision = budget.reserve(ip, token)
     if not decision.allowed:
         raise HTTPException(
             status_code=429, detail="Лимит живых поисков исчерпан — показан кэш",
@@ -435,6 +448,10 @@ async def enrich(request: Request) -> dict[str, Any]:
     store: SQLiteStore = app.state.store
     provider = app.state.llm
     enriched: list[dict[str, Any]] = []
+
+    def take_llm_slot() -> bool:
+        """Reserve one LLM call. Every provider attempt takes its own."""
+        return budget.reserve_llm(ip, token).allowed
 
     for supplier_id in ids:
         if not isinstance(supplier_id, str):
@@ -447,7 +464,9 @@ async def enrich(request: Request) -> dict[str, Any]:
             enriched.append({"supplier_id": supplier_id, "contacts": [],
                              "reason": "Сайт поставщика не указан"})
             continue
-        contacts = await enrich_from_site(site, provider, supplier.get("name") or supplier_id)
+        contacts = await enrich_from_site(
+            site, provider, supplier.get("name") or supplier_id, slot=take_llm_slot,
+        )
         for contact in contacts:
             store.upsert_contact({
                 "contact_id": f"{supplier_id}:{contact.kind}:{contact.value}",
@@ -465,7 +484,6 @@ async def enrich(request: Request) -> dict[str, Any]:
             "facts": [f.to_row(supplier_id) for f in facts],
         })
 
-    budget.consume(ip)
     return {"enriched": enriched}
 
 
@@ -543,7 +561,9 @@ async def summary(request: Request) -> dict[str, Any]:
     budget: BudgetManager = app.state.budget
     ip = client_ip(request)
     token = owner_token(request)
-    decision = budget.check(ip, token)
+    # Reserved before the LLM call, not after it: a check followed by a
+    # consume lets parallel requests pass the check together.
+    decision = budget.reserve(ip, token)
     if not decision.allowed:
         raise HTTPException(
             status_code=429,
@@ -604,5 +624,4 @@ async def summary(request: Request) -> dict[str, Any]:
             status_code=503,
             detail="ИИ-сравнение сейчас недоступно. Таблица выше — обычные данные без объяснений от ИИ.",
         ) from exc
-    budget.consume(ip)
     return {"summary": mask_secrets(text), "telemetry": provider.last_telemetry}

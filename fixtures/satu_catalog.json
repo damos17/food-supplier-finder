@@ -1,0 +1,224 @@
+{
+ "items": [
+  {
+   "id": "131865078",
+   "supplier_id": "satu:131865078",
+   "name": "DFK food",
+   "category": "Инжир вяленый",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131865078-inzhir-vyalenyj.html",
+   "price_from": 5800.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131865102",
+   "supplier_id": "satu:131865102",
+   "name": "DFK food",
+   "category": "Шиповник",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131865102-shipovnik.html",
+   "price_from": 1600.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131857607",
+   "supplier_id": "satu:131857607",
+   "name": "DFK food",
+   "category": "Абрикос сушеный без косточек, высший сорт",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131857607-abrikos-sushenyj-bez.html",
+   "price_from": 3000.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131857618",
+   "supplier_id": "satu:131857618",
+   "name": "DFK food",
+   "category": "Изюм черный сорт кунаки, высший сорт",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131857618-izyum-chernyj-sort.html",
+   "price_from": 2500.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131857633",
+   "supplier_id": "satu:131857633",
+   "name": "DFK food",
+   "category": "Изюм желтый сорт Калифар",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131857633-izyum-zheltyj-sort.html",
+   "price_from": 3300.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131857641",
+   "supplier_id": "satu:131857641",
+   "name": "DFK food",
+   "category": "Чернослив без косточки, сорт Баллончик",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131857641-chernosliv-bez-kostochki.html",
+   "price_from": 2000.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131858833",
+   "supplier_id": "satu:131858833",
+   "name": "DFK food",
+   "category": "Финики темные сорт Колута",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131858833-finiki-temnye-sort.html",
+   "price_from": 1500.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131861012",
+   "supplier_id": "satu:131861012",
+   "name": "DFK food",
+   "category": "Компотаня смесь состав: яблоко, курага, изюм, слива",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131861012-kompotanya-smes-sostav.html",
+   "price_from": 650.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131864128",
+   "supplier_id": "satu:131864128",
+   "name": "DFK food",
+   "category": "Сушеная вишня",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131864128-sushenaya-vishnya.html",
+   "price_from": 3600.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131864618",
+   "supplier_id": "satu:131864618",
+   "name": "DFK food",
+   "category": "Манго лепестки",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131864618-mango-lepestki.html",
+   "price_from": 3800.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "126723471",
+   "supplier_id": "satu:126723471",
+   "name": "Asia Spice Technology",
+   "category": "Морковь сушенная, резанная 3х3 мм",
+   "city": "Алматы",
+   "website": "https://satu.kz/p126723471-morkov-sushennaya-rezannaya.html",
+   "price_from": 2200.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131865155",
+   "supplier_id": "satu:131865155",
+   "name": "DFK food",
+   "category": "Клюква сушеная",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131865155-klyukva-sushenaya.html",
+   "price_from": 4800.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131866839",
+   "supplier_id": "satu:131866839",
+   "name": "DFK food",
+   "category": "Цукаты, кубики из ананаса 5/5",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131866839-tsukaty-kubiki-ananasa.html",
+   "price_from": 2800.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "44507230",
+   "supplier_id": "satu:44507230",
+   "name": "Мир Кондитера",
+   "category": "Лук жаренный сухой,",
+   "city": "Алматы",
+   "website": "https://satu.kz/p44507230-luk-zharennyj-suhoj.html",
+   "price_from": 3990.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "131857628",
+   "supplier_id": "satu:131857628",
+   "name": "DFK food",
+   "category": "Изюм коричневый сорт Абдушт",
+   "city": "Алматы",
+   "website": "https://satu.kz/p131857628-izyum-korichnevyj-sort.html",
+   "price_from": 1500.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "105834798",
+   "supplier_id": "satu:105834798",
+   "name": "Fresh Frozen",
+   "category": "Вишня без косточек",
+   "city": "Алматы",
+   "website": "https://satu.kz/p105834798-vishnya-bez-kostochek.html",
+   "price_from": 2000.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "105835011",
+   "supplier_id": "satu:105835011",
+   "name": "Fresh Frozen",
+   "category": "Клюква дикая",
+   "city": "Алматы",
+   "website": "https://satu.kz/p105835011-klyukva-dikaya.html",
+   "price_from": 2600.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "105835091",
+   "supplier_id": "satu:105835091",
+   "name": "Fresh Frozen",
+   "category": "Облепиха садовая",
+   "city": "Алматы",
+   "website": "https://satu.kz/p105835091-oblepiha-sadovaya.html",
+   "price_from": 1500.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "105835095",
+   "supplier_id": "satu:105835095",
+   "name": "Fresh Frozen",
+   "category": "Смородина черная",
+   "city": "Алматы",
+   "website": "https://satu.kz/p105835095-smorodina-chernaya.html",
+   "price_from": 2500.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  },
+  {
+   "id": "105835137",
+   "supplier_id": "satu:105835137",
+   "name": "Fresh Frozen",
+   "category": "Шиповник",
+   "city": "Алматы",
+   "website": "https://satu.kz/p105835137-shipovnik.html",
+   "price_from": 1200.0,
+   "price_currency": "KZT",
+   "price_approximate": true
+  }
+ ]
+}

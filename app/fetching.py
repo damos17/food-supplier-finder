@@ -131,6 +131,14 @@ async def safe_fetch(url: str, timeout: float = 10.0, max_bytes: int = MAX_CONTE
             async with client.stream(
                 "GET", target,
                 headers={"Host": host_header, "User-Agent": "food-supplier-finder/0.1 (+demo)"},
+                # The URL holds an IP literal, so the TLS client would have no
+                # name to send in SNI and would check the certificate against
+                # that IP - which fails on every real host. The name goes
+                # through sni_hostname, which httpcore passes to the TLS layer
+                # as server_hostname: the same value is used for the SNI
+                # extension and for the certificate hostname check, so the
+                # verification stays intact.
+                extensions={"sni_hostname": host_header},
             ) as response:
                 if response.status_code in (301, 302, 303, 307, 308):
                     location = response.headers.get("location")

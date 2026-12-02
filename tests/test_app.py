@@ -373,15 +373,20 @@ def test_summary_503_body_leaks_no_url_or_key(tmp_path, monkeypatch):
     assert "opencode.ai" not in body
 
 
-def test_summary_503_does_not_consume_the_search_budget(tmp_path, monkeypatch):
-    """A failed LLM call must not burn a live-search slot."""
+def test_summary_503_still_consumes_the_reserved_slot(tmp_path, monkeypatch):
+    """A failed LLM call keeps the slot it reserved.
+
+    The slot is taken before the call, and it is not returned when the call
+    fails: the request was sent and the provider may already have spent the
+    quota. @security asked for exactly this - the slot is never given back.
+    """
     from app.main import app
     from app.llm_fallback import LLMUnavailable
 
     class DeadProvider:
         name = "minimax"
 
-        async def summarize(self, prompt):
+        async def summarize(self, prompt, slot=None):
             raise LLMUnavailable("minimax", "HTTP 429")
 
     client = _isolated_app(tmp_path, monkeypatch)
@@ -395,7 +400,7 @@ def test_summary_503_does_not_consume_the_search_budget(tmp_path, monkeypatch):
     finally:
         app.state.llm = original_llm
 
-    assert budget.usage()["total_used"] == 0
+    assert budget.usage()["total_used"] == 1
 
 
 def test_summary_telemetry_names_the_provider_that_answered(tmp_path, monkeypatch):
