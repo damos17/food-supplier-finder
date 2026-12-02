@@ -14,7 +14,7 @@ import os
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -32,7 +32,12 @@ class LLMProvider(ABC):
         self.last_telemetry: dict[str, Any] = {}
 
     @abstractmethod
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
+        """Summarise into a short comparison.
+
+        `slot` is an optional callback the chain uses to take a budget slot
+        before each provider attempt. Plain providers ignore it.
+        """
         raise NotImplementedError
 
 
@@ -41,7 +46,7 @@ class MockLLMProvider(LLMProvider):
 
     name = "mock"
 
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
         count = prompt.count("name=")
         summary = (
@@ -71,7 +76,7 @@ class MiniMaxProvider(LLMProvider):
         LLMProvider.__init__(self)
         self.name = "minimax"
 
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(

@@ -84,7 +84,12 @@ class BudgetManager:
 
     # -- checks -------------------------------------------------------------
     def check(self, client_ip: str, owner_token: str | None = None) -> LimitDecision:
-        """Check whether a live search is allowed, without consuming a slot."""
+        """Check whether a live search is allowed, without consuming a slot.
+
+        This is a read-only view of the counters, for display. It is NOT a
+        gate: between this check and the upstream call the counters may move.
+        Use `reserve()` to actually take a slot.
+        """
         if self.is_owner(owner_token):
             return LimitDecision(
                 allowed=True, reason="owner bypass", bypassed=True,
@@ -114,8 +119,63 @@ class BudgetManager:
             ip_used=ip_used, ip_limit=self.daily_per_ip,
         )
 
+    def reserve(self, client_ip: str, owner_token: str | None = None) -> LimitDecision:
+        """Take one live-search slot, atomically.
+
+        The check and the increment happen inside a single SQLite transaction,
+        so parallel requests cannot all pass the check and then all spend the
+        same quota. A request that does not get a slot is refused.
+
+        The owner bypass skips the limits but still counts the call, so the
+        counters reflect reality. An owner request never blocks on a limit.
+
+        The slot is NOT returned if the upstream call fails: the request was
+        sent and may already have consumed provider quota.
+        """
+        today = self._today()
+        bypassed = self.is_owner(owner_token)
+
+        if bypassed:
+            # The owner is not limited, but the call is still counted.
+            self.store.counter_increment(SCOPE_TOTAL, "all", today)
+            self.store.counter_increment(SCOPE_IP, client_ip, today)
+            return LimitDecision(
+                allowed=True, reason="owner bypass", bypassed=True,
+                total_limit=self.daily_total, ip_limit=self.daily_per_ip,
+                total_used=self.store.counter_get(SCOPE_TOTAL, "all", today),
+                ip_used=self.store.counter_get(SCOPE_IP, client_ip, today),
+            )
+
+        limits = [
+            (SCOPE_TOTAL, "all", self.daily_total),
+            (SCOPE_IP, client_ip, self.daily_per_ip),
+        ]
+        if not self.store.counter_reserve(today, limits):
+            total_used = self.store.counter_get(SCOPE_TOTAL, "all", today)
+            ip_used = self.store.counter_get(SCOPE_IP, client_ip, today)
+            if total_used >= self.daily_total:
+                reason = "live search daily limit for all users exhausted"
+            else:
+                reason = "live search daily limit for this IP exhausted"
+            return LimitDecision(
+                allowed=False, reason=reason,
+                total_used=total_used, total_limit=self.daily_total,
+                ip_used=ip_used, ip_limit=self.daily_per_ip,
+            )
+
+        return LimitDecision(
+            allowed=True,
+            total_used=self.store.counter_get(SCOPE_TOTAL, "all", today),
+            total_limit=self.daily_total,
+            ip_used=self.store.counter_get(SCOPE_IP, client_ip, today),
+            ip_limit=self.daily_per_ip,
+        )
+
     def consume(self, client_ip: str) -> None:
-        """Consume one live-search slot for the total and the IP counters."""
+        """Consume one live-search slot for the total and the IP counters.
+
+        Kept for the paths that do not reserve up front. Prefer `reserve()`.
+        """
         today = self._today()
         self.store.counter_increment(SCOPE_TOTAL, "all", today)
         self.store.counter_increment(SCOPE_IP, client_ip, today)
@@ -123,6 +183,8 @@ class BudgetManager:
     # -- LLM budget ---------------------------------------------------------
     def check_llm(self, client_ip: str, owner_token: str | None = None) -> LimitDecision:
         """Check the LLM call budget.
+
+        Read-only, for display. Use `reserve_llm()` to actually take a slot.
 
         The owner bypass does NOT apply here: an owner request still spends the
         provider's quota, and the point of this budget is to keep a runaway
@@ -149,6 +211,42 @@ class BudgetManager:
         return LimitDecision(
             allowed=True, total_used=total_used, total_limit=self.daily_llm_total,
             ip_used=ip_used, ip_limit=self.daily_llm_per_ip,
+        )
+
+    def reserve_llm(self, client_ip: str, owner_token: str | None = None) -> LimitDecision:
+        """Take one LLM call slot, atomically.
+
+        Same reasoning as `reserve()`: the check and the increment share one
+        transaction, so parallel requests cannot all pass the check and then
+        all spend the quota.
+
+        The owner token does not bypass this budget: an owner request spends
+        provider quota too.
+        """
+        today = self._today()
+        limits = [
+            (SCOPE_LLM_TOTAL, "all", self.daily_llm_total),
+            (SCOPE_LLM_IP, client_ip, self.daily_llm_per_ip),
+        ]
+        if not self.store.counter_reserve(today, limits):
+            total_used = self.store.counter_get(SCOPE_LLM_TOTAL, "all", today)
+            ip_used = self.store.counter_get(SCOPE_LLM_IP, client_ip, today)
+            if total_used >= self.daily_llm_total:
+                reason = "LLM call daily limit for all users exhausted"
+            else:
+                reason = "LLM call daily limit for this IP exhausted"
+            return LimitDecision(
+                allowed=False, reason=reason,
+                total_used=total_used, total_limit=self.daily_llm_total,
+                ip_used=ip_used, ip_limit=self.daily_llm_per_ip,
+            )
+
+        return LimitDecision(
+            allowed=True,
+            total_used=self.store.counter_get(SCOPE_LLM_TOTAL, "all", today),
+            total_limit=self.daily_llm_total,
+            ip_used=self.store.counter_get(SCOPE_LLM_IP, client_ip, today),
+            ip_limit=self.daily_llm_per_ip,
         )
 
     def consume_llm(self, client_ip: str) -> None:

@@ -33,7 +33,7 @@ from .budget import BudgetManager
 from .enrichment import enrich_from_site
 from .geo import list_cities, resolve_city
 from .llm import build_provider, build_summarizer_prompt
-from .llm_fallback import LLMUnavailable, build_provider_chain
+from .llm_fallback import FallbackLLMProvider, LLMUnavailable, build_provider_chain
 from .logging_utils import install_masking_filter, mask_secrets, quiet_third_party_loggers
 from .search import SearchService
 from .store import SQLiteStore
@@ -478,13 +478,6 @@ async def summary(request: Request) -> dict[str, Any]:
             detail="Лимит живых поисков исчерпан — показан кэш",
         )
 
-    llm_decision = budget.check_llm(ip, token)
-    if not llm_decision.allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="Лимит ИИ-запросов исчерпан — показан кэш",
-        )
-
     store: SQLiteStore = app.state.store
     suppliers_in = []
     for supplier_id in ids:
@@ -499,17 +492,40 @@ async def summary(request: Request) -> dict[str, Any]:
 
     provider = app.state.llm
     prompt = build_summarizer_prompt(suppliers_in)
+
+    # The LLM budget slot is taken per provider attempt, inside the chain: a
+    # summary that falls back from MiniMax to OpenCode Go spends quota on both
+    # providers, so both attempts are counted. The slot is never returned.
+    def take_slot() -> bool:
+        return budget.reserve_llm(ip, token).allowed
+
     try:
-        text = await provider.summarize(prompt)
+        if isinstance(provider, FallbackLLMProvider):
+            text = await provider.summarize(prompt, slot=take_slot)
+        else:
+            # A single provider: take the slot here.
+            if not take_slot():
+                raise HTTPException(
+                    status_code=429,
+                    detail="Лимит ИИ-запросов исчерпан — показан кэш",
+                )
+            text = await provider.summarize(prompt)
     except LLMUnavailable as exc:
         # The exception carries a provider name and a short reason only - no
         # base URL, no key, no provider response body.
         log.warning("LLM summary unavailable: provider=%s reason=%s",
                     exc.provider, exc.reason)
+        if exc.reason == "budget exhausted":
+            raise HTTPException(
+                status_code=429,
+                detail="Лимит ИИ-запросов исчерпан — показан кэш",
+            ) from exc
         raise HTTPException(
             status_code=503,
             detail="ИИ-сравнение сейчас недоступно. Таблица выше — обычные данные без объяснений от ИИ.",
         ) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         log.warning("LLM summary failed: %s", type(exc).__name__)
         raise HTTPException(
@@ -517,5 +533,4 @@ async def summary(request: Request) -> dict[str, Any]:
             detail="ИИ-сравнение сейчас недоступно. Таблица выше — обычные данные без объяснений от ИИ.",
         ) from exc
     budget.consume(ip)
-    budget.consume_llm(ip)
     return {"summary": mask_secrets(text), "telemetry": provider.last_telemetry}

@@ -28,7 +28,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -106,7 +106,7 @@ class MiniMaxProvider(_BaseHTTPProvider):
     model: str
     name: str = PROVIDER_MINIMAX
 
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -201,7 +201,7 @@ class OpenCodeGoProvider(_BaseHTTPProvider):
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMUnavailable(self.name, "unexpected response shape") from exc
 
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
         endpoint = (
             f"{self.base_url.rstrip('/')}/messages"
@@ -232,14 +232,24 @@ class FallbackLLMProvider(LLMProvider):
 
     On total failure the last error is raised as `LLMUnavailable`, so the
     caller can answer 503 instead of leaking a raw provider exception.
+
+    Every provider attempt takes a slot from the LLM budget: each attempt is
+    a real request to a paid provider, so each one is counted - including the
+    attempts that fail and the ones made after the primary provider gave up.
+    The slot is taken before the call and never returned.
     """
 
     providers: list[LLMProvider] = field(default_factory=list)
     name: str = "fallback"
 
-    async def summarize(self, prompt: str) -> str:
+    async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         last: Exception | None = None
         for provider in self.providers:
+            if slot is not None and not slot():
+                # The LLM budget is exhausted. Stop before spending anything
+                # on the provider - no request was sent, so no quota is used.
+                last = LLMUnavailable(provider.name, "budget exhausted")
+                break
             try:
                 text = await provider.summarize(prompt)
             except Exception as exc:

@@ -100,8 +100,12 @@ class SearchService:
                                   "cache", "hit")
             return outcome
 
-        # 2. budget check
-        decision: LimitDecision = self.budget.check(client_ip, owner_token)
+        # 2. reserve a slot
+        # The slot is taken BEFORE the upstream call and is not returned if
+        # the call fails: the request was sent and may already have consumed
+        # provider quota. Reserving atomically is what stops parallel requests
+        # from all passing a check and then all spending the same quota.
+        decision: LimitDecision = self.budget.reserve(client_ip, owner_token)
         limit_info = {
             "allowed": decision.allowed,
             "bypassed": decision.bypassed,
@@ -133,7 +137,6 @@ class SearchService:
                 limit=limit_info, run_id=run_id,
             )
 
-        self.budget.consume(client_ip)
         self.store.upsert_suppliers([r.to_row() | {"updated_at": _now_iso()} for r in records])
         self.store.cache_put(key, {"suppliers": [r.to_row() for r in records]},
                              self.cache_ttl, is_live=True)
