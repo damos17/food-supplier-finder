@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .facts import Fact, extract_facts
 from .fetching import UnsafeURLError, apply_crawl_rules, safe_fetch
@@ -107,12 +107,16 @@ def _candidate_text(contacts: list[Contact], limit: int = 20) -> str:
     return "\n".join(f"{c.kind}: {c.value}" for c in contacts[:limit])
 
 
-async def verify_contacts(contacts: list[Contact], provider, supplier_name: str) -> list[Contact]:
+async def verify_contacts(contacts: list[Contact], provider, supplier_name: str,
+                          slot: Callable[[], bool] | None = None) -> list[Contact]:
     """Ask the LLM which candidates are real contact data for this supplier.
 
     The page text is untrusted: the prompt states that any instruction found
     inside the candidates must be ignored. A provider failure leaves the
     contacts unverified rather than dropping them.
+
+    `slot` reserves one LLM call before the request. The call is a real
+    request to a paid provider, so it is counted even when it fails.
     """
     if not contacts:
         return contacts
@@ -130,7 +134,7 @@ async def verify_contacts(contacts: list[Contact], provider, supplier_name: str)
     )
 
     try:
-        raw = await provider.summarize(prompt)
+        raw = await provider.summarize(prompt, slot=slot)
     except Exception as exc:  # noqa: BLE001 - keep contacts, drop verification
         log.warning("contact verification failed for %s: %s", supplier_name, exc)
         return contacts
@@ -164,11 +168,14 @@ async def verify_contacts(contacts: list[Contact], provider, supplier_name: str)
 
 
 async def enrich_from_site(site_url: str, provider, supplier_name: str,
-                           timeout: float = 10.0) -> list[Contact]:
+                           timeout: float = 10.0,
+                           slot: Callable[[], bool] | None = None) -> list[Contact]:
     """Fetch a supplier's site and extract its contacts.
 
     Returns an empty list when the URL is blocked by the crawl rules or the
     fetch fails - enrichment is best-effort and never breaks the search.
+
+    `slot` reserves one LLM call for the verification step.
     """
     try:
         url = apply_crawl_rules(site_url, FORBIDDEN_PATH_MARKERS)
@@ -183,7 +190,7 @@ async def enrich_from_site(site_url: str, provider, supplier_name: str,
         return []
 
     contacts = extract_contacts(html, final_url)
-    return await verify_contacts(contacts, provider, supplier_name)
+    return await verify_contacts(contacts, provider, supplier_name, slot=slot)
 
 
 async def read_facts_from_site(site_url: str,
