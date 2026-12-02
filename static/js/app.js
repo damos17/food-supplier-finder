@@ -137,7 +137,7 @@
     for (let i = 0; i < n; i++) {
       const tr = document.createElement('tr');
       tr.className = 'skeleton-row';
-      for (let c = 0; c < 7; c++) {
+      for (let c = 0; c < 8; c++) {
         const td = document.createElement('td');
         const bar = document.createElement('div');
         bar.className = 'skeleton-bar';
@@ -164,12 +164,38 @@
     return currency ? `${n} ${currency}` : n;
   }
 
+  // Score scale assumed 0-100 per the field contract (score, score_factors,
+  // why_contact) until @backend's schema commit says otherwise — null-safe
+  // either way, same as every other optional field in this app.
+  function scoreNode(score, align) {
+    if (score === null || score === undefined) return NA();
+    const value = Math.max(0, Math.min(100, Number(score)));
+    const wrap = document.createElement('span');
+    wrap.className = 'score' + (value < 40 ? ' score--low' : value < 70 ? ' score--mid' : '');
+    if (align === 'start') wrap.style.justifyContent = 'flex-start';
+    const num = document.createElement('span');
+    num.className = 'price-value';
+    num.textContent = Math.round(value);
+    const bar = document.createElement('span');
+    bar.className = 'score__bar';
+    const fill = document.createElement('span');
+    fill.className = 'score__bar-fill';
+    fill.style.width = value + '%';
+    bar.appendChild(fill);
+    wrap.append(num, bar);
+    return wrap;
+  }
+
   function buildRow(supplier) {
     const node = rowTpl.content.firstElementChild.cloneNode(true);
 
     node.querySelector('.cell-name__title').textContent = supplier.name || '—';
     node.querySelector('.cell-name__id').textContent = `${supplier.source}:${supplier.source_id || supplier.supplier_id}`;
     node.querySelector('.row-open').addEventListener('click', () => openDrawer(supplier.supplier_id));
+
+    const scoreCell = node.querySelector('.cell-score');
+    scoreCell.setAttribute('data-label', 'Скоринг');
+    scoreCell.appendChild(scoreNode(supplier.score));
 
     const catCell = node.querySelector('.cell-category');
     catCell.setAttribute('data-label', 'Категория');
@@ -237,6 +263,7 @@
     resultsCount.textContent = suppliers.length ? `найдено: ${suppliers.length}` : '';
     lastSuppliers = suppliers;
     aiSummaryBtn.hidden = suppliers.length < 2;
+    csvExportBtn.hidden = suppliers.length < 1;
     hideAiPanel();
     if (!suppliers.length) {
       const tr = emptyRow.cloneNode(true);
@@ -265,6 +292,81 @@
       }, 60 * (i + 1));
     });
   }
+
+  // ---------- score sorting ----------
+
+  const scoreHeader = document.getElementById('scoreHeader');
+  let scoreSortDir = null; // null | 'asc' | 'desc'
+
+  scoreHeader.addEventListener('click', () => {
+    if (!lastSuppliers.length) return;
+    scoreSortDir = scoreSortDir === 'desc' ? 'asc' : scoreSortDir === 'asc' ? null : 'desc';
+    scoreHeader.dataset.dir = scoreSortDir || '';
+    const sorted = lastSuppliers.slice();
+    if (scoreSortDir) {
+      const mul = scoreSortDir === 'desc' ? -1 : 1;
+      sorted.sort((a, b) => {
+        // Suppliers without a score sort to the bottom regardless of
+        // direction: "no score" is not the same thing as "lowest score".
+        const sa = a.score === null || a.score === undefined ? null : Number(a.score);
+        const sb = b.score === null || b.score === undefined ? null : Number(b.score);
+        if (sa === null && sb === null) return 0;
+        if (sa === null) return 1;
+        if (sb === null) return -1;
+        return (sa - sb) * mul;
+      });
+    }
+    renderSuppliers(sorted);
+  });
+
+  // ---------- CSV export (client-side, exports what's on screen) ----------
+
+  const csvExportBtn = document.getElementById('csvExportBtn');
+
+  function csvCell(value) {
+    const s = value === null || value === undefined ? '' : String(value);
+    return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  csvExportBtn.addEventListener('click', () => {
+    const columns = [
+      ['name', 'Поставщик'],
+      ['score', 'Скоринг'],
+      ['category', 'Категория'],
+      ['city', 'Город'],
+      ['address', 'Адрес'],
+      ['price_from', 'Цена'],
+      ['price_currency', 'Валюта'],
+      ['price_approximate', 'Цена ориентировочная'],
+      ['rating', 'Рейтинг'],
+      ['certificates', 'Сертификаты'],
+      ['delivery', 'Доставка'],
+      ['service_region', 'Регион работы'],
+      ['source', 'Источник'],
+      ['phone', 'Телефон'],
+      ['website', 'Сайт'],
+    ];
+    const rows = [columns.map(([, label]) => csvCell(label)).join(';')];
+    for (const s of lastSuppliers) {
+      rows.push(columns.map(([key]) => {
+        let v = s[key];
+        if (key === 'price_approximate') v = v ? 'да' : 'нет';
+        if (key === 'certificates' && Array.isArray(v)) v = v.join(', ');
+        return csvCell(v);
+      }).join(';'));
+    }
+    // \ufeff: Excel on Windows guesses the wrong encoding for Cyrillic
+    // without a UTF-8 BOM.
+    const blob = new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `suppliers-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
 
   // ---------- AI summary (honest states: unavailable / fallback model) ----------
 
@@ -363,6 +465,8 @@
     submitBtn.textContent = 'Ищу…';
     setBanner(null);
     skeletonRows(4);
+    scoreSortDir = null;
+    scoreHeader.dataset.dir = '';
 
     const params = new URLSearchParams({ q, source, limit: '50' });
     if (city) params.set('city', city);
@@ -392,6 +496,8 @@
   const drawerName = document.getElementById('drawerName');
   const drawerCategory = document.getElementById('drawerCategory');
   const drawerFacts = document.getElementById('drawerFacts');
+  const whyContactSection = document.getElementById('whyContactSection');
+  const whyContactText = document.getElementById('whyContactText');
   const offersBody = document.getElementById('offersBody');
   const offersEmpty = document.getElementById('offersEmpty');
   const notesList = document.getElementById('notesList');
@@ -441,6 +547,8 @@
     drawerName.textContent = 'Загрузка…';
     drawerCategory.textContent = '';
     drawerFacts.innerHTML = '';
+    whyContactSection.hidden = true;
+    whyContactText.textContent = '';
     offersBody.innerHTML = '';
     notesList.innerHTML = '';
     offersEmpty.hidden = true;
@@ -451,8 +559,14 @@
       drawerName.textContent = s.name || '—';
       drawerCategory.textContent = s.category || 'без категории';
 
+      if (s.why_contact) {
+        whyContactSection.hidden = false;
+        whyContactText.textContent = s.why_contact;
+      }
+
       fact('Город', textOrNA(s.city));
       fact('Адрес', textOrNA(s.address));
+      fact('Регион работы', textOrNA(s.service_region));
       fact('Телефон', textOrNA(s.phone));
 
       if (s.website) {
@@ -466,6 +580,24 @@
 
       fact('Рейтинг', s.rating !== null && s.rating !== undefined
         ? textOrNA(Number(s.rating).toFixed(1)) : NA());
+
+      fact('Скоринг', scoreNode(s.score, 'start'));
+
+      if (Array.isArray(s.certificates) && s.certificates.length) {
+        const wrap = document.createElement('span');
+        wrap.className = 'tags';
+        for (const cert of s.certificates) {
+          const tag = document.createElement('span');
+          tag.className = 'tag';
+          tag.textContent = cert;
+          wrap.appendChild(tag);
+        }
+        fact('Сертификаты', wrap);
+      } else {
+        fact('Сертификаты', NA());
+      }
+
+      fact('Доставка', textOrNA(s.delivery));
 
       const priceWrap = document.createElement('span');
       const money = fmtMoney(s.price_from, s.price_currency);

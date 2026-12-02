@@ -29,6 +29,18 @@
 
 <main class="layout">
 
+  <details class="howto">
+    <summary>Как пользоваться</summary>
+    <ol>
+      <li>Введите запрос (что закупаете) и, по желанию, город — остальные поля можно не трогать.</li>
+      <li>Таблица ниже — это сравнение, а не готовый ответ: цены с пометкой «ориентировочно» нужно сверять с поставщиком напрямую, а «не указано» значит, что источник этого не дал, а не что поля нет.</li>
+      <li>Столбец «Скоринг» — подсказка, на кого смотреть в первую очередь, а не приговор: раскройте карточку и прочитайте «Почему стоит связаться», прежде чем звонить.</li>
+      <li>Карточка поставщика (клик по строке) — это сертификаты, доставка, регион работы, предложения и общие заметки команды.</li>
+      <li>Живых поисков в сутки немного — это ограничение API-ключа, а не искусственный лимит; когда он исчерпан, таблица показывает последний сохранённый результат и говорит об этом явно.</li>
+      <li>«Экспорт CSV» выгружает ровно то, что сейчас на экране, включая отсортированный порядок.</li>
+    </ol>
+  </details>
+
   <form class="toolbar" id="searchForm" autocomplete="off">
     <div class="field field--grow">
       <label for="qInput">Запрос</label>
@@ -55,6 +67,9 @@
     <div class="results__head">
       <h2 id="resultsTitle">Результаты</h2>
       <span class="results__count" id="resultsCount"></span>
+      <button class="btn btn--ghost btn--csv" type="button" id="csvExportBtn" hidden>
+        Экспорт CSV
+      </button>
       <button class="btn btn--ghost btn--ai" type="button" id="aiSummaryBtn" hidden>
         Сравнить с ИИ
       </button>
@@ -73,6 +88,7 @@
         <thead>
           <tr>
             <th scope="col">Поставщик</th>
+            <th scope="col" class="num sortable" id="scoreHeader" data-sort="score">Скоринг</th>
             <th scope="col">Категория</th>
             <th scope="col">Город / адрес</th>
             <th scope="col" class="num">Цена</th>
@@ -83,7 +99,7 @@
         </thead>
         <tbody id="compareBody">
           <tr class="empty-row" id="emptyRow">
-            <td colspan="7">Введите запрос и нажмите «Найти» — список поставщиков появится здесь.</td>
+            <td colspan="8">Введите запрос и нажмите «Найти» — список поставщиков появится здесь.</td>
           </tr>
         </tbody>
       </table>
@@ -103,6 +119,11 @@
   </div>
 
   <div class="drawer__body" id="drawerBody">
+    <section class="drawer__section drawer__why" id="whyContactSection" hidden>
+      <h3>Почему стоит связаться</h3>
+      <p id="whyContactText"></p>
+    </section>
+
     <section class="drawer__section">
       <dl class="kv" id="drawerFacts"></dl>
     </section>
@@ -140,6 +161,7 @@
         <span class="cell-name__id"></span>
       </button>
     </td>
+    <td class="num cell-score"></td>
     <td class="cell-category"></td>
     <td class="cell-address"></td>
     <td class="num cell-price"></td>
