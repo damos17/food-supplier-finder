@@ -378,6 +378,12 @@ async def search(
     rows = payload.get("suppliers") or []
     supplier_ids = [row.get("supplier_id", "") for row in rows]
     facts = store.facts_for_suppliers(supplier_ids)
+    # The phone of the supplier, if the enrichment found one. The source
+    # row of satu.kz carries the product and the page, not the contact, so
+    # the phone comes from the contacts that were read from the site.
+    contacts = store.contacts_for_suppliers(supplier_ids)
+    rows = [_with_stored_phone(row, contacts.get(row.get("supplier_id", ""), []))
+            for row in rows]
     enriched = with_product_fields(rows, facts)
 
     # The one field the LLM writes. It is only asked for when there is
@@ -400,6 +406,31 @@ async def search(
 
     payload["suppliers"] = enriched
     return JSONResponse(status_code=200, content=payload)
+
+
+def _with_stored_phone(row: dict[str, Any], contacts: list[dict[str, Any]]) -> dict[str, Any]:
+    """The phone of the supplier, if the enrichment found one.
+
+    The contacts live in the database: they were read from the supplier's
+    own site. The row of the source does not always have a phone - the
+    satu.kz page carries the product, not the contact - so the phone is
+    taken from what the enrichment found. A verified contact wins over an
+    unverified one, and the one with the higher confidence wins between
+    two of the same kind. A row that already has a phone keeps it.
+    """
+    if row.get("phone"):
+        return row
+    phones = [
+        contact for contact in contacts
+        if contact.get("kind") == "phone" and contact.get("value")
+    ]
+    if not phones:
+        return row
+    best = max(phones, key=lambda contact: (
+        1 if contact.get("verified") else 0,
+        contact.get("confidence") or 0.0,
+    ))
+    return {**row, "phone": best.get("value")}
 
 
 async def _why_contact_for(
