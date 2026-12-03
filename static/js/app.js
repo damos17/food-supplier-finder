@@ -814,7 +814,11 @@
         let href = null;
         if (kind === 'website') {
           href = safeHref(c.value);
-        } else if (kind === 'email' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.value)) {
+        } else if (kind === 'email' && /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(c.value)) {
+          // Anchored to a plain address, no '?', '&' or whitespace allowed:
+          // a scraped value could otherwise carry a mailto subject/body
+          // (?subject=...), which @security flagged even though it's not
+          // an XSS risk -- cheap to close while editing this block anyway.
           href = `mailto:${c.value}`;
         }
         if (href) {
