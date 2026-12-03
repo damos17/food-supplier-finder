@@ -221,6 +221,11 @@ async def lifespan(app: FastAPI):
     app.state.service = SearchService(
         store, budget, registry,
         cache_ttl=int(os.getenv("CACHE_TTL_SECONDS", "3600")),
+        # satu.kz is the default: it is the source that carries the prices
+        # and, after the enrichment, the phone of the supplier. 2GIS is a
+        # directory - it lists the companies well but without the prices,
+        # and its phone is a paid field.
+        default_source=os.getenv("DEFAULT_SOURCE", "satu"),
     )
     app.state.llm = build_provider_chain()
     log.info(
@@ -321,6 +326,7 @@ def sources() -> dict[str, Any]:
     the panel must not make it look like one.
     """
     registry: AdapterRegistry = app.state.registry
+    default_source = app.state.service.default_source
     return {
         "sources": [
             {
@@ -328,6 +334,7 @@ def sources() -> dict[str, Any]:
                 "available": adapter.available(),
                 "reason": adapter.reason,
                 "mode": adapter.mode,
+                "default": adapter.identity() == default_source,
             }
             for adapter in registry.all()
         ]
@@ -378,21 +385,59 @@ async def search(
     rows = payload.get("suppliers") or []
     supplier_ids = [row.get("supplier_id", "") for row in rows]
     facts = store.facts_for_suppliers(supplier_ids)
+    # The phone of the supplier, if the enrichment found one. The source
+    # row of satu.kz carries the product and the page, not the contact, so
+    # the phone comes from the contacts that were read from the site.
+    contacts = store.contacts_for_suppliers(supplier_ids)
+    rows = [_with_stored_phone(row, contacts.get(row.get("supplier_id", ""), []))
+            for row in rows]
     enriched = with_product_fields(rows, facts)
 
     # The one field the LLM writes. It is only asked for when there is
     # something to say and a budget slot is available; a failure leaves the
     # field null and the rest of the answer untouched.
+    #
+    # A repeated query comes from the cache with the lines already in it,
+    # and the model is not asked again: the daily budget is small and a
+    # demo that reloads the page must not spend it.
     if enriched and not payload.get("degraded"):
-        why = await _why_contact_for(enriched, request)
-        if why:
-            for row in enriched:
-                line = why.get(row.get("supplier_id", ""))
-                if line:
-                    row["why_contact"] = line
+        why = service.cached_why_contact(outcome.cache_key)
+        if not why:
+            why = await _why_contact_for(enriched, request)
+            if why:
+                service.cache_why_contact(outcome.cache_key, why)
+        for row in enriched:
+            line = why.get(row.get("supplier_id", ""))
+            if line:
+                row["why_contact"] = line
 
     payload["suppliers"] = enriched
     return JSONResponse(status_code=200, content=payload)
+
+
+def _with_stored_phone(row: dict[str, Any], contacts: list[dict[str, Any]]) -> dict[str, Any]:
+    """The phone of the supplier, if the enrichment found one.
+
+    The contacts live in the database: they were read from the supplier's
+    own site. The row of the source does not always have a phone - the
+    satu.kz page carries the product, not the contact - so the phone is
+    taken from what the enrichment found. A verified contact wins over an
+    unverified one, and the one with the higher confidence wins between
+    two of the same kind. A row that already has a phone keeps it.
+    """
+    if row.get("phone"):
+        return row
+    phones = [
+        contact for contact in contacts
+        if contact.get("kind") == "phone" and contact.get("value")
+    ]
+    if not phones:
+        return row
+    best = max(phones, key=lambda contact: (
+        1 if contact.get("verified") else 0,
+        contact.get("confidence") or 0.0,
+    ))
+    return {**row, "phone": best.get("value")}
 
 
 async def _why_contact_for(
@@ -414,6 +459,10 @@ async def _why_contact_for(
     from .why_contact import build_why_contact, parse_why_contact
 
     suppliers = suppliers[:WHY_CONTACT_LIMIT]
+    # The lines may already be there from the cache. Then the model is not
+    # asked: it is the expensive part, and the budget is per day.
+    if all(row.get("why_contact") for row in suppliers):
+        return {}
     budget: BudgetManager = app.state.budget
     ip = client_ip(request)
     token = owner_token(request)

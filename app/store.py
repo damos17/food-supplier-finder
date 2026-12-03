@@ -270,6 +270,30 @@ class SQLiteStore:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def contacts_for_suppliers(self, supplier_ids: list[str]) -> dict[str, list[dict]]:
+        """The contacts of several suppliers, in one query.
+
+        The search shows a table with a phone column, and the phones live
+        in this table - they were read from the supplier's own site during
+        the enrichment. Reading them one supplier at a time would mean one
+        query per row of the result.
+        """
+        if not supplier_ids:
+            return {}
+        unique = list(dict.fromkeys(supplier_ids))
+        placeholders = ",".join("?" for _ in unique)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM contacts WHERE supplier_id IN ({placeholders}) "
+                "ORDER BY verified DESC, confidence DESC, kind",
+                unique,
+            ).fetchall()
+        out: dict[str, list[dict]] = {}
+        for row in rows:
+            item = dict(row)
+            out.setdefault(item["supplier_id"], []).append(item)
+        return out
+
     # -- supplier facts -----------------------------------------------------
     def upsert_fact(self, fact: dict[str, Any]) -> None:
         """Store one fact read from a supplier's site, with its source."""

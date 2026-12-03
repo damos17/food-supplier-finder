@@ -39,6 +39,10 @@ class SearchOutcome:
     reason: str = ""
     limit: dict[str, Any] = field(default_factory=dict)
     run_id: str = ""
+    # The cache key this answer came from. The caller needs it to put the
+    # "why contact" lines into the same entry, so a repeated query does
+    # not ask the model again.
+    cache_key: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -102,7 +106,7 @@ class SearchService:
         if cached is not None:
             records = [self._record_from_row(row) for row in cached["payload"].get("suppliers", [])]
             outcome = SearchOutcome(suppliers=records, from_cache=True, run_id=run_id,
-                                    reason="Отдано из кэша")
+                                    reason="Отдано из кэша", cache_key=key)
             self.store.record_run(run_id, query, city.name if city else None, client_ip,
                                   "cache", "hit")
             return outcome
@@ -163,7 +167,37 @@ class SearchService:
         self.store.record_run(run_id, query, city.name if city else None, client_ip,
                               "live", "ok")
         return SearchOutcome(suppliers=records, from_cache=False, degraded=False,
-                             limit=limit_info, run_id=run_id)
+                             limit=limit_info, run_id=run_id, cache_key=key)
+
+    def cached_why_contact(self, key: str) -> dict[str, str]:
+        """The "why contact" lines of a cached answer, if there are any.
+
+        They live in their own cache entry: the lines are written by the
+        model and are not part of the supplier record, so they would be
+        lost on the way through the cache of the search itself.
+        """
+        if not key:
+            return {}
+        entry = self.store.cache_get(f"{key}:why")
+        if not entry:
+            return {}
+        payload = entry.get("payload") or {}
+        if not isinstance(payload, dict):
+            return {}
+        return {str(k): str(v) for k, v in payload.items() if isinstance(v, str)}
+
+    def cache_why_contact(self, key: str, why: dict[str, str]) -> None:
+        """Put the "why contact" lines into the cache.
+
+        The lines are written by the model, and the model is the most
+        expensive part of a search. Without this, every repeated query
+        spends another answer from the daily budget until the limit is
+        reached and the field silently turns empty. With it, the lines
+        come back from the cache like the rest of the answer.
+        """
+        if not key or not why:
+            return
+        self.store.cache_put(f"{key}:why", dict(why), self.cache_ttl, is_live=True)
 
     async def _live_search(self, adapter, query: str, city, limit: int) -> list[SupplierRecord]:
         """Dispatch to the adapter's async or sync search."""
