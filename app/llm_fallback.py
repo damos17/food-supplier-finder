@@ -74,6 +74,12 @@ class LLMUnavailable(Exception):
 # without content about half the time, at 1500 it does not.
 MAX_TOKENS = 2000
 
+# How long a provider may take. The reasoning models spend most of the
+# time on the reasoning, and a request with ten suppliers needs more than
+# the thirty seconds of the plain HTTP timeout: measured, the answer for
+# ten suppliers arrives between twenty and forty seconds.
+LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT_SECONDS", "90"))
+
 
 def _reason_of(data: Any) -> str:
     """A short, safe reason from a response that has no content.
@@ -132,6 +138,7 @@ class MiniMaxProvider(_BaseHTTPProvider):
     model: str
     name: str = PROVIDER_MINIMAX
     max_tokens: int = MAX_TOKENS
+    timeout: float = LLM_TIMEOUT
 
     async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
@@ -182,6 +189,7 @@ class OpenCodeGoProvider(_BaseHTTPProvider):
     transport: str = ""
     name: str = PROVIDER_OPENCODE_GO
     max_tokens: int = MAX_TOKENS
+    timeout: float = LLM_TIMEOUT
 
     def __post_init__(self) -> None:
         if not self.transport:
