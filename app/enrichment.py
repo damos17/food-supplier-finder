@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .htmltext import html_to_text
+from .htmltext import html_to_text, json_ld
 from .facts import Fact, extract_facts
 from .fetching import UnsafeURLError, apply_crawl_rules, safe_fetch
 
@@ -102,6 +102,44 @@ def _absolute(url: str, source_url: str) -> str:
         origin = f"{parsed.scheme}://{parsed.netloc}"
         return f"{origin}{url}"
     return url
+
+
+def _json_ld_contacts(entry: dict) -> list[tuple[str, str]]:
+    """The contacts the structured data of the page names."""
+    out: list[tuple[str, str]] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ("telephone", "email", "faxNumber"):
+                    if isinstance(item, str) and item.strip():
+                        kind = "email" if key == "email" else "phone"
+                        out.append((kind, item.strip()))
+                elif key == "url" and isinstance(item, str):
+                    out.append(("website", item.strip()))
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(entry)
+    return out
+
+
+def _supplier_card(html: str, source_url: str) -> str | None:
+    """The card of the company the page belongs to, if there is one.
+
+    On a marketplace the product page and the company card are different
+    pages, and the contacts are on the card.
+    """
+    for match in _RELATIVE_LINK_RE.findall(html):
+        if not re.match(r"^/kz/c\d+", match):
+            continue
+        absolute = _absolute(match, source_url)
+        if _host_of(absolute) == _host_of(source_url):
+            return absolute
+    return None
 
 
 def _host_of(url: str) -> str:
@@ -201,6 +239,27 @@ def extract_contacts(html: str, source_url: str) -> list[Contact]:
         seen.add(key)
         per_kind[kind] = per_kind.get(kind, 0) + 1
         contacts.append(Contact(kind=kind, value=value, source_url=source_url))
+
+    # The structured data of the page names the contacts outright. On the
+    # card of a supplier that is where the telephone and the email are:
+    # the page shows them only after a click.
+    for entry in json_ld(html):
+        for kind, value in _json_ld_contacts(entry):
+            if kind == "website":
+                # The structured data may name any address. A website
+                # contact is the supplier's own site, by the same rule as
+                # the links on the page.
+                value = _absolute(value, source_url)
+                host = _host_of(value)
+                if host not in allowed_hosts:
+                    continue
+                marketplace = {
+                    h for h in allowed_hosts
+                    if h.removeprefix("www.") in _MARKETPLACE_HOSTS
+                }
+                if not _is_supplier_page(value, allowed_hosts, marketplace):
+                    continue
+            add(kind, value)
 
     for match in _EMAIL_RE.findall(text):
         add("email", match)
@@ -347,5 +406,18 @@ async def read_supplier_site(
     facts = extract_facts(html, final_url)
 
     candidates = extract_contacts(html, final_url)
+
+    # A marketplace shows the contacts of the supplier on the card of the
+    # company, not on the page of the product. The card is the supplier's
+    # own page, so it is followed - one extra request for the supplier,
+    # and the contacts come from the source itself.
+    card = _supplier_card(html, final_url)
+    if card and card != final_url:
+        try:
+            card_html, card_url = await safe_fetch(card, timeout=timeout)
+            candidates.extend(extract_contacts(card_html, card_url))
+        except Exception as exc:  # noqa: BLE001 - enrichment is optional
+            log.info("card fetch failed for %s: %s", supplier_name or site_url, exc)
+
     contacts = await verify_contacts(candidates, provider, supplier_name, slot=slot)
     return contacts, facts, html

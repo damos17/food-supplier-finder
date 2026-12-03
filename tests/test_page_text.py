@@ -226,3 +226,108 @@ def test_the_email_is_still_found():
     contacts = extract_contacts(html, "https://example.kz/")
     emails = [c.value for c in contacts if c.kind == "email"]
     assert emails == ["sales@example.kz"]
+
+
+# --- the structured data of the page ----------------------------------------
+CARD_JSON_LD = """
+<html><body>
+<a href="/kz/c344982-too-lamkor.html">Компания</a>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Organization","name":"ТОО Ламкор",
+ "telephone":"+7 (707) 114-09-85","email":"29.09.76@inbox.ru",
+ "address":{"@type":"PostalAddress","addressLocality":"Алматы"},
+ "url":"https://satu.kz/kz/c344982-too-lamkor.html"}
+</script>
+</body></html>
+"""
+
+
+def test_the_contacts_of_the_structured_data_are_found():
+    """The card of a supplier shows the telephone only after a click, but
+    the structured data of the page names it."""
+    contacts = extract_contacts(
+        CARD_JSON_LD, "https://satu.kz/kz/c344982-too-lamkor.html",
+    )
+    kinds = {c.kind: c.value for c in contacts}
+    assert kinds["phone"] == "+7 (707) 114-09-85"
+    assert kinds["email"] == "29.09.76@inbox.ru"
+
+
+def test_the_structured_data_is_parsed_as_data():
+    from app.htmltext import json_ld
+
+    entries = json_ld(CARD_JSON_LD)
+    assert len(entries) == 1
+    assert entries[0]["telephone"] == "+7 (707) 114-09-85"
+
+
+def test_broken_structured_data_does_not_break_the_page():
+    html = '<script type="application/ld+json">{not json</script><p>Алматы</p>'
+    from app.htmltext import json_ld
+
+    assert json_ld(html) == []
+    assert "Алматы" in html_to_text(html)
+
+
+def test_the_card_of_the_company_is_found():
+    from app.enrichment import _supplier_card
+
+    card = _supplier_card(CARD_JSON_LD, "https://satu.kz/kz/p120170200-muka.html")
+    assert card == "https://satu.kz/kz/c344982-too-lamkor.html"
+
+
+def test_a_page_without_a_card_gives_none():
+    from app.enrichment import _supplier_card
+
+    html = '<html><body><p>Алматы</p><a href="/kz/Muka">Категория</a></body></html>'
+    assert _supplier_card(html, "https://satu.kz/kz/Muka") is None
+
+
+def test_a_website_of_the_structured_data_of_another_domain_is_not_taken():
+    html = (
+        '<script type="application/ld+json">'
+        '{"@type":"Organization","url":"https://other-domain.example/x"}'
+        '</script>'
+    )
+    contacts = extract_contacts(html, "https://example.kz/")
+    assert [c for c in contacts if c.kind == "website"] == []
+
+
+# --- the card of a supplier on satu.kz --------------------------------------
+def _read_card() -> str:
+    path = Path(__file__).resolve().parent / "fixtures" / "satu_card.html"
+    return path.read_text(encoding="utf-8")
+
+
+def test_the_card_of_the_live_page_gives_the_phone_and_the_email():
+    """The card as it was on the site: the telephone is in the data of the
+    page, and the page itself shows it only after a click."""
+    card = _read_card()
+    contacts = extract_contacts(card, "https://satu.kz/kz/c344982-too-lamkor.html")
+    kinds = {c.kind: c.value for c in contacts}
+    assert kinds["phone"] == "+7 (707) 114-09-85"
+    assert kinds["email"] == "29.09.76@inbox.ru"
+
+
+def test_the_card_of_the_live_page_has_no_junk_contacts():
+    """Only the supplier's own pages: the card and their products."""
+    card = _read_card()
+    contacts = extract_contacts(card, "https://satu.kz/kz/c344982-too-lamkor.html")
+    websites = [c.value for c in contacts if c.kind == "website"]
+    assert websites == [
+        "https://satu.kz/kz/c344982-too-lamkor.html",
+        "https://satu.kz/kz/p120170200-muka-pshenichnaya-hlebopekarnaya.html",
+    ]
+    # No picture, no font, no third-party domain.
+    for value in websites:
+        assert "images.satu.kz" not in value
+        assert "uaprom" not in value
+
+
+def test_the_card_of_the_live_page_is_found_from_the_product_page():
+    from app.enrichment import _supplier_card
+
+    card = _supplier_card(
+        _read_card(), "https://satu.kz/kz/p120170200-muka-pshenichnaya-hlebopekarnaya.html",
+    )
+    assert card == "https://satu.kz/kz/c344982-too-lamkor.html"

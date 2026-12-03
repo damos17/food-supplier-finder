@@ -63,6 +63,35 @@ def unescape_entities(text: str) -> str:
     return _ENTITY_RE.sub(" ", text)
 
 
+_JSON_LD_RE = re.compile(
+    r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def json_ld(html: str) -> list[dict]:
+    """The structured data of the page.
+
+    This is not noise: the schema.org block of a supplier's card holds the
+    telephone, the email and the address. It is parsed as data, and not
+    read as text - a regular expression over it would find the words of
+    the JSON, not the values.
+    """
+    import json
+
+    out: list[dict] = []
+    for block in _JSON_LD_RE.findall(html or ""):
+        try:
+            data = json.loads(block.strip())
+        except (ValueError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            out.append(data)
+        elif isinstance(data, list):
+            out.extend(item for item in data if isinstance(item, dict))
+    return out
+
+
 def html_to_text(html: str) -> str:
     """The text a reader sees on the page.
 
@@ -78,5 +107,5 @@ def html_to_text(html: str) -> str:
 
 
 __all__ = [
-    "html_to_text", "strip_code", "unescape_entities",
+    "html_to_text", "strip_code", "unescape_entities", "json_ld",
 ]
