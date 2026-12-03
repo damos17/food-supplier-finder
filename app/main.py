@@ -483,6 +483,10 @@ async def enrich(request: Request) -> dict[str, Any]:
     # half a minute for a category; three at a time keeps the answer
     # quick and still does not push hard on anybody else's server.
     semaphore = asyncio.Semaphore(ENRICH_CONCURRENCY)
+    # The cards of the companies are kept for the length of the call:
+    # several suppliers of one company share a card, and the company is
+    # asked once.
+    cards: dict[str, tuple[str, str]] = {}
 
     async def enrich_one(supplier_id: str) -> dict[str, Any]:
         supplier = store.get_supplier(supplier_id)
@@ -499,7 +503,7 @@ async def enrich(request: Request) -> dict[str, Any]:
             # once.
             contacts, facts, _html = await read_supplier_site(
                 site, provider, supplier.get("name") or supplier_id,
-                slot=take_llm_slot,
+                slot=take_llm_slot, cards=cards,
             )
         for contact in contacts:
             store.upsert_contact({

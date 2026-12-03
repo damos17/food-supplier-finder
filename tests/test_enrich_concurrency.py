@@ -107,3 +107,42 @@ def test_a_failing_site_does_not_stop_the_others():
     contacts, facts, _html = results[1]
     assert contacts == []
     assert facts == []
+
+
+def test_the_card_of_a_company_is_asked_once():
+    """Several suppliers of one company share the card."""
+    import app.enrichment as enrichment
+
+    asked: list[str] = []
+
+    async def fake_fetch(url, timeout=10):
+        asked.append(url)
+        if "/c" in url:
+            return ('<html><body><script type="application/ld+json">'
+                    '{"@type":"Organization","telephone":"+7 707 000 00 00"}'
+                    '</script></body></html>'), url
+        return ('<html><body><a href="/kz/c344982-too-lamkor.html">x</a>'
+                '</body></html>'), url
+
+    original = enrichment.safe_fetch
+    enrichment.safe_fetch = fake_fetch
+    try:
+
+        class Provider:
+            async def summarize(self, prompt, slot=None):
+                return "[]"
+
+        async def run():
+            cards: dict[str, tuple[str, str]] = {}
+            for index in range(4):
+                await enrichment.read_supplier_site(
+                    f"https://satu.kz/kz/p{index}-tovar.html", Provider(), "s",
+                    cards=cards,
+                )
+
+        asyncio.run(run())
+    finally:
+        enrichment.safe_fetch = original
+
+    card_asks = [url for url in asked if "/c344982" in url]
+    assert len(card_asks) == 1, f"the card was asked {len(card_asks)} times"

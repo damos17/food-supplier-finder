@@ -379,6 +379,7 @@ async def read_supplier_site(
     supplier_name: str = "",
     timeout: float = 10.0,
     slot: Callable[[], bool] | None = None,
+    cards: dict[str, tuple[str, str]] | None = None,
 ) -> tuple[list[Contact], list[Fact], str]:
     """Fetch a supplier's site once and read both the contacts and the facts.
 
@@ -390,6 +391,9 @@ async def read_supplier_site(
     URL is blocked or the fetch fails - enrichment is best-effort and never
     breaks the search.
     """
+    if cards is None:
+        cards = {}
+
     try:
         url = apply_crawl_rules(site_url, FORBIDDEN_PATH_MARKERS)
     except UnsafeURLError as exc:
@@ -411,13 +415,22 @@ async def read_supplier_site(
     # company, not on the page of the product. The card is the supplier's
     # own page, so it is followed - one extra request for the supplier,
     # and the contacts come from the source itself.
+    #
+    # Several suppliers of one company share the card, so the cards are
+    # kept for the length of the call: the company is asked once.
     card = _supplier_card(html, final_url)
     if card and card != final_url:
-        try:
-            card_html, card_url = await safe_fetch(card, timeout=timeout)
+        if card in cards:
+            card_html, card_url = cards[card]
+        else:
+            try:
+                card_html, card_url = await safe_fetch(card, timeout=timeout)
+                cards[card] = (card_html, card_url)
+            except Exception as exc:  # noqa: BLE001 - enrichment is optional
+                log.info("card fetch failed for %s: %s", supplier_name or site_url, exc)
+                card_html, card_url = "", ""
+        if card_html:
             candidates.extend(extract_contacts(card_html, card_url))
-        except Exception as exc:  # noqa: BLE001 - enrichment is optional
-            log.info("card fetch failed for %s: %s", supplier_name or site_url, exc)
 
     contacts = await verify_contacts(candidates, provider, supplier_name, slot=slot)
     return contacts, facts, html
