@@ -360,10 +360,19 @@
     return node;
   }
 
-  function renderSuppliers(suppliers) {
+  // The count of a list that was cut at the limit is not the total: the
+  // source may have had more. The interface says so instead of passing
+  // the cut-off number for the whole.
+  function countText(count, truncated) {
+    if (!truncated) return `найдено: ${count}`;
+    return `показаны первые ${count}`;
+  }
+
+  function renderSuppliers(suppliers, truncated) {
     body.innerHTML = '';
-    resultsCount.textContent = suppliers.length ? `найдено: ${suppliers.length}` : '';
+    resultsCount.textContent = suppliers.length ? countText(suppliers.length, truncated) : '';
     lastSuppliers = suppliers;
+    lastTruncated = truncated;
     aiSummaryBtn.hidden = suppliers.length < 2;
     csvExportBtn.hidden = suppliers.length < 1;
     hideAiPanel();
@@ -418,7 +427,7 @@
         return (sa - sb) * mul;
       });
     }
-    renderSuppliers(sorted);
+    renderSuppliers(sorted, lastTruncated);
   });
 
   // ---------- CSV export (client-side, exports what's on screen) ----------
@@ -491,6 +500,7 @@
 
   const MAX_SUMMARY_SUPPLIERS = 20;
   let lastSuppliers = [];
+  let lastTruncated = false;
 
   const aiSummaryBtn = document.getElementById('aiSummaryBtn');
   const aiPanel = document.getElementById('aiPanel');
@@ -597,7 +607,7 @@
       });
       const [text, kind] = bannerForOutcome(data);
       setBanner(text, kind);
-      renderSuppliers(data.suppliers || []);
+      renderSuppliers(data.suppliers || [], !!data.truncated);
     } catch (err) {
       setBanner(err.message || 'Источник недоступен — попробуйте позже', 'error');
       renderSuppliers([]);

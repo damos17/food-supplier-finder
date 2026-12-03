@@ -114,6 +114,9 @@ def _json_ld_contacts(entry: dict) -> list[tuple[str, str]]:
                 if key in ("telephone", "email", "faxNumber"):
                     if isinstance(item, str) and item.strip():
                         kind = "email" if key == "email" else "phone"
+                        if kind == "phone" and _is_marketplace_phone(item):
+                            # The platform's own number, not the supplier's.
+                            continue
                         out.append((kind, item.strip()))
                 elif key == "url" and isinstance(item, str):
                     out.append(("website", item.strip()))
@@ -180,6 +183,42 @@ _MARKETPLACE_HOSTS = {
     "prom.kz",
     "satom.ru",
 }
+
+# The contacts of the marketplace itself. A card belongs to a supplier,
+# but the page around it belongs to the platform: the footer of satu.kz
+# carries the support number of the platform, and the phone of the
+# platform is not the phone of the supplier. A phone that belongs to the
+# platform is not a contact of the supplier, so it is dropped.
+#
+# The numbers are compared by digits: the same number is written in
+# several ways on a page.
+_MARKETPLACE_PHONES = {
+    # satu.kz support, from the footer of every page.
+    "7172972000",
+    "7472000500",
+}
+
+
+def _digits_of(value: str) -> str:
+    """The digits of a value, and nothing else."""
+    return re.sub(r"\D", "", value)
+
+
+def _is_marketplace_phone(value: str) -> bool:
+    """Whether the number is the marketplace's own.
+
+    A Kazakh number may be written with the country code, with a local
+    one, or with eight instead of seven as the first digit, so the
+    comparison is on the last ten digits.
+    """
+    digits = _digits_of(value)
+    if len(digits) < 10:
+        return False
+    tail = digits[-10:]
+    for number in _MARKETPLACE_PHONES:
+        if tail == number or tail == "7" + number[1:]:
+            return True
+    return False
 
 
 def _is_supplier_page(url: str, allowed: set[str], marketplace_hosts: set[str]) -> bool:
@@ -267,6 +306,8 @@ def extract_contacts(html: str, source_url: str) -> list[Contact]:
     for match in _PHONE_RE.findall(text):
         digits = re.sub(r"\D", "", match)
         if len(digits) < 10 or _PHONE_NOISE.match(match.strip()):
+            continue
+        if _is_marketplace_phone(match):
             continue
         add("phone", match)
 

@@ -319,7 +319,7 @@ def test_a_search_for_a_product_finds_it():
     )
 
 
-def test_the_fixture_has_the_five_food_categories():
+def test_the_fixture_has_the_six_categories_of_the_demo():
     """Only food categories - @product cut the rest out of the demo."""
     adapter = SatuAdapter()
     if not adapter.available():
@@ -331,7 +331,7 @@ def test_the_fixture_has_the_five_food_categories():
     }
     assert categories == {
         "напитки", "овощи и фрукты", "бакалея",
-        "молочные продукты", "хлебобулочные",
+        "молочные продукты", "хлебобулочные", "упаковка",
     }, categories
 
 

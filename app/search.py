@@ -43,6 +43,11 @@ class SearchOutcome:
     # "why contact" lines into the same entry, so a repeated query does
     # not ask the model again.
     cache_key: str = ""
+    # The list was cut at the limit of the request, so what is on screen
+    # is the first part of the answer and not the whole of it. The
+    # interface says so instead of passing the cut-off count for the
+    # total.
+    truncated: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -52,6 +57,7 @@ class SearchOutcome:
             "reason": self.reason,
             "limit": self.limit,
             "run_id": self.run_id,
+            "truncated": self.truncated,
         }
 
 
@@ -166,8 +172,12 @@ class SearchService:
                              self.cache_ttl, is_live=True)
         self.store.record_run(run_id, query, city.name if city else None, client_ip,
                               "live", "ok")
+        # A list that stands exactly at the limit was cut there: the
+        # source may have had more. The interface says "the first 50"
+        # instead of "found 50".
         return SearchOutcome(suppliers=records, from_cache=False, degraded=False,
-                             limit=limit_info, run_id=run_id, cache_key=key)
+                             limit=limit_info, run_id=run_id, cache_key=key,
+                             truncated=len(records) >= limit)
 
     def cached_why_contact(self, key: str) -> dict[str, str]:
         """The "why contact" lines of a cached answer, if there are any.
