@@ -13,6 +13,12 @@
     'satom': 'satom.ru',
   };
 
+  // Why a source cannot serve the region. The reason comes from the
+  // server; this is only how it is read.
+  const SOURCE_REASONS = {
+    no_regional_coverage: 'нет данных по региону',
+  };
+
   const NA = () => {
     const s = document.createElement('span');
     s.className = 'na';
@@ -116,7 +122,12 @@
         const dot = document.createElement('span');
         dot.className = 'source-chip__dot';
         const label = document.createElement('span');
-        label.textContent = s.name + ' · ' + (s.available ? 'доступен' : 'источник недоступен');
+        // A source that has no data for the region is not a technical
+        // failure: the panel must not make it look like one.
+        const status = s.reason
+          ? SOURCE_REASONS[s.reason] || s.reason
+          : (s.available ? 'доступен' : 'источник недоступен');
+        label.textContent = s.name + ' · ' + status;
         chip.append(dot, label);
         box.appendChild(chip);
       }
