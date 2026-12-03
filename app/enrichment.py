@@ -23,7 +23,9 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Callable
+from urllib.parse import urlparse
 
+from .htmltext import html_to_text
 from .facts import Fact, extract_facts
 from .fetching import UnsafeURLError, apply_crawl_rules, safe_fetch
 
@@ -38,6 +40,18 @@ _PHONE_RE = re.compile(
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _WHATSAPP_RE = re.compile(r"(?:https?://)?(?:wa\.me|whatsapp\.com)/[^\s\"'<>]+", re.IGNORECASE)
 _SITE_RE = re.compile(r"https?://[^\s\"'<>]+")
+# The addresses in the markup: href and src of the links. A link lives in
+# an attribute, so the tags cannot simply be stripped before it is read.
+_LINK_RE = re.compile(
+    r"""(?:href|src)\s*=\s*["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+# The relative links of the page: the supplier's own card on the
+# marketplace is written as "/kz/c123-supplier.html".
+_RELATIVE_LINK_RE = re.compile(
+    r"""(?:href|src)\s*=\s*["'](/[^"']*)["']""",
+    re.IGNORECASE,
+)
 
 # Obvious false positives on phone-like digit runs.
 _PHONE_NOISE = re.compile(r"^\d{1,3}$")
@@ -65,38 +79,155 @@ class Contact:
         }
 
 
+# How many contacts of one kind a page may give. A page has a few real
+# contacts; a thousand links to fonts and pictures are not contacts.
+MAX_CONTACTS_PER_KIND = 5
+
+
+def _absolute(url: str, source_url: str) -> str:
+    """The address as it is, with the host of the page for a relative one.
+
+    A link on the page is often relative - "/kz/c123-supplier.html". It is
+    the supplier's own card and has to be recognised as such.
+    """
+    url = url.strip()
+    if url.startswith(("http://", "https://")):
+        return url
+    if url.startswith("//"):
+        return f"https:{url}"
+    if url.startswith("/"):
+        # The origin of the page, not its path: the link is absolute from
+        # the root of the site.
+        parsed = urlparse(source_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        return f"{origin}{url}"
+    return url
+
+
+def _host_of(url: str) -> str:
+    """The host of a URL, lowercased and without the port."""
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+    return host.lower()
+
+
+def _allowed_hosts(source_url: str) -> set[str]:
+    """The hosts a website contact may point to.
+
+    A website contact has to be the supplier's own site - the page the
+    contact was read from. A link to a font, a picture or a third-party
+    service is not the supplier's website, and the drawer would show a
+    list of them.
+    """
+    host = _host_of(source_url)
+    if not host:
+        return set()
+    # A page of a marketplace may name the supplier by its own page there,
+    # so the marketplace itself is allowed as well.
+    hosts = {host}
+    if host.startswith("www."):
+        hosts.add(host[4:])
+    else:
+        hosts.add(f"www.{host}")
+    return hosts
+
+
+# The marketplaces where a supplier has a card of their own. On these the
+# card is the only page that belongs to the supplier.
+_MARKETPLACE_HOSTS = {
+    "satu.kz",
+    "prom.ua",
+    "prom.kz",
+    "satom.ru",
+}
+
+
+def _is_supplier_page(url: str, allowed: set[str], marketplace_hosts: set[str]) -> bool:
+    """Whether the URL may be a website contact.
+
+    On the supplier's own site any path is fine - the contact page is
+    the one thing a supplier publishes on purpose. On a marketplace only
+    the product page counts: it is the supplier's own card, and the other
+    pages of the marketplace are not the supplier's.
+    """
+    host = _host_of(url)
+    if host not in allowed:
+        return False
+    if host not in marketplace_hosts:
+        return True
+    path = urlparse(url).path
+    # The product page and the company card are the supplier's own pages.
+    # The rest of the marketplace is not: the static files, the category
+    # pages, the scripts.
+    return (
+        bool(re.match(r"^/p\d+", path))
+        or bool(re.match(r"^/c\d+", path))
+        or bool(re.match(r"^/kz/(p|c)\d+", path))
+    )
+
+
 def extract_contacts(html: str, source_url: str) -> list[Contact]:
-    """Extract candidate contacts from page text.
+    """Extract candidate contacts from the text of the page.
 
     Regex only - this is the cheap pass. Verification is a separate step.
+
+    The script and style blocks go first. Their content is code, and a
+    regex over it finds what is not a contact: the JSON-LD of the page, the
+    state it carries, the fonts and the pictures it loads.
     """
+    text = html_to_text(html)
+    # A link lives in an attribute, not in the text: stripping the tags
+    # takes the address with it. The links are read from the markup, and
+    # everything else from the text a reader sees.
+    links = " ".join(_LINK_RE.findall(html))
+    # A relative link is the supplier's own card on the marketplace.
+    relative = " ".join(_RELATIVE_LINK_RE.findall(html))
     contacts: list[Contact] = []
     seen: set[tuple[str, str]] = set()
+    per_kind: dict[str, int] = {}
+    allowed_hosts = _allowed_hosts(source_url)
 
     def add(kind: str, value: str) -> None:
         value = value.strip().rstrip(".,;)")
         if not value or len(value) > 200:
             return
+        if per_kind.get(kind, 0) >= MAX_CONTACTS_PER_KIND:
+            return
         key = (kind, value.lower())
         if key in seen:
             return
         seen.add(key)
+        per_kind[kind] = per_kind.get(kind, 0) + 1
         contacts.append(Contact(kind=kind, value=value, source_url=source_url))
 
-    for match in _EMAIL_RE.findall(html):
+    for match in _EMAIL_RE.findall(text):
         add("email", match)
 
-    for match in _PHONE_RE.findall(html):
+    for match in _PHONE_RE.findall(text):
         digits = re.sub(r"\D", "", match)
         if len(digits) < 10 or _PHONE_NOISE.match(match.strip()):
             continue
         add("phone", match)
 
-    for match in _WHATSAPP_RE.findall(html):
+    for match in _WHATSAPP_RE.findall(links):
         add("whatsapp", match if match.startswith("http") else f"https://{match}")
 
-    for match in _SITE_RE.findall(html):
+    for match in _SITE_RE.findall(links) + relative.split():
         if "wa.me" in match or "whatsapp.com" in match:
+            continue
+        match = _absolute(match, source_url)
+        # A website contact is the supplier's own site or its own card on
+        # the marketplace the page came from.
+        host = _host_of(match)
+        if host not in allowed_hosts:
+            continue
+        marketplace = {
+            h for h in allowed_hosts
+            if h.removeprefix("www.") in _MARKETPLACE_HOSTS
+        }
+        if not _is_supplier_page(match, allowed_hosts, marketplace):
             continue
         add("website", match)
 

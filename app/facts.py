@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from .htmltext import html_to_text
+
 # --- certificates ----------------------------------------------------------
 # Certificates are named standards. Matching the standard itself is enough:
 # "ISO 22000" in the text is a certificate, whether or not it is spelled out
@@ -56,10 +58,14 @@ _DELIVERY_RE = re.compile(
 
 # --- service region --------------------------------------------------------
 # "Работаем по Алматы", "Поставляем в Астану и Алматинской области".
+# The verb is in any case, but the name of the region has to start with a
+# capital letter: without that the word "напрямую" after "доставляем" was
+# read as a region.
 _REGION_RE = re.compile(
-    r"(работаем|поставляем|доставляем|отгружаем|обслуживаем)\s+"
-    r"(по\s+|в\s+)?([А-ЯЁ][а-яё]+(?:\s+и\s+[А-ЯЁ][а-яё]+)?(?:\s+области)?)",
-    re.IGNORECASE,
+    r"(?i:работаем|поставляем|доставляем|отгружаем|обслуживаем)\s+"
+    r"(?i:по\s+|в\s+)?"
+    r"(?P<region>[А-ЯЁ][а-яё]+(?:[\s,]+(?:и\s+)?[А-ЯЁ][а-яё]+)*"
+    r"(?:\s+области)?)"
 )
 
 # --- minimum order quantity ------------------------------------------------
@@ -148,7 +154,7 @@ def extract_service_region(text: str, source_url: str) -> list[Fact]:
 
     facts: list[Fact] = []
     for match in _REGION_RE.finditer(text):
-        region = _clean(match.group(3))
+        region = _clean(match.group("region"))
         if not region or region.lower() in _NOT_A_REGION:
             continue
         if len(region) > 60:
@@ -174,7 +180,15 @@ def extract_min_quantity(text: str, source_url: str) -> list[Fact]:
 
 
 def extract_facts(text: str, source_url: str) -> list[Fact]:
-    """Every fact the page states, each with its source."""
+    """Every fact the page states, each with its source.
+
+    `text` may be the raw HTML of the page. The script and style blocks
+    are removed first: they hold the JSON-LD and the state of the page,
+    and a regex over them finds words the page does not show to a reader -
+    a delivery term in the middle of a JSON structure, a region name
+    inside a template.
+    """
+    text = html_to_text(text)
     facts: list[Fact] = []
     facts.extend(extract_certificates(text, source_url))
     facts.extend(extract_delivery(text, source_url))

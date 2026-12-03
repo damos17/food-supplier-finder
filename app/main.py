@@ -12,6 +12,7 @@ Security decisions implemented here:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -55,6 +56,10 @@ VERSION = "0.2.0"
 BUILD_WATERMARK = "9c4f2a17b8e35d06"
 
 log = logging.getLogger(__name__)
+
+# How many supplier sites are fetched at the same time. Three keeps the
+# answer quick without hammering somebody else's server.
+ENRICH_CONCURRENCY = 3
 
 # Logging is configured BEFORE masking is installed: the handler filter pass
 # needs the handlers to exist.
@@ -474,22 +479,28 @@ async def enrich(request: Request) -> dict[str, Any]:
         """Reserve one LLM call. Every provider attempt takes its own."""
         return budget.reserve_llm(ip, token).allowed
 
-    for supplier_id in ids:
-        if not isinstance(supplier_id, str):
-            raise HTTPException(status_code=422, detail="supplier_ids must be strings")
+    # The sites are fetched a few at a time. One supplier at a time took
+    # half a minute for a category; three at a time keeps the answer
+    # quick and still does not push hard on anybody else's server.
+    semaphore = asyncio.Semaphore(ENRICH_CONCURRENCY)
+
+    async def enrich_one(supplier_id: str) -> dict[str, Any]:
         supplier = store.get_supplier(supplier_id)
         if supplier is None:
-            continue
+            return {"supplier_id": supplier_id, "contacts": [],
+                    "reason": "Поставщик не найден"}
         site = supplier.get("website")
         if not site:
-            enriched.append({"supplier_id": supplier_id, "contacts": [],
-                             "reason": "Сайт поставщика не указан"})
-            continue
-        # One request to the supplier's site: the contacts and the product
-        # facts come from the same page, so it is downloaded once.
-        contacts, facts, _html = await read_supplier_site(
-            site, provider, supplier.get("name") or supplier_id, slot=take_llm_slot,
-        )
+            return {"supplier_id": supplier_id, "contacts": [],
+                    "reason": "Сайт поставщика не указан"}
+        async with semaphore:
+            # One request to the supplier's site: the contacts and the
+            # product facts come from the same page, so it is downloaded
+            # once.
+            contacts, facts, _html = await read_supplier_site(
+                site, provider, supplier.get("name") or supplier_id,
+                slot=take_llm_slot,
+            )
         for contact in contacts:
             store.upsert_contact({
                 "contact_id": f"{supplier_id}:{contact.kind}:{contact.value}",
@@ -498,11 +509,19 @@ async def enrich(request: Request) -> dict[str, Any]:
             })
         for fact in facts:
             store.upsert_fact(fact.to_row(supplier_id))
-        enriched.append({
+        return {
             "supplier_id": supplier_id,
             "contacts": [c.to_row() for c in contacts],
             "facts": [f.to_row(supplier_id) for f in facts],
-        })
+        }
+
+    wanted: list[str] = []
+    for supplier_id in ids:
+        if not isinstance(supplier_id, str):
+            raise HTTPException(status_code=422, detail="supplier_ids must be strings")
+        wanted.append(supplier_id)
+
+    enriched = list(await asyncio.gather(*(enrich_one(sid) for sid in wanted)))
 
     return {"enriched": enriched}
 
