@@ -31,7 +31,7 @@ from .adapters.satu import SatuAdapter, SatuLiveAdapter
 from .adapters.satom import SatomAdapter, SatomLiveAdapter
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
 from .budget import BudgetManager
-from .enrichment import enrich_from_site, read_facts_from_site
+from .enrichment import enrich_from_site, read_facts_from_site, read_supplier_site
 from .geo import list_cities, resolve_city
 from .llm import MockLLMProvider, build_provider, build_summarizer_prompt
 from .llm_fallback import FallbackLLMProvider, LLMUnavailable, build_provider_chain
@@ -274,10 +274,21 @@ def health() -> dict[str, Any]:
 
 @app.get("/api/sources")
 def sources() -> dict[str, Any]:
+    """The source panel.
+
+    `reason` says why a source cannot serve this region, when it cannot.
+    The code is stable so the front end can show an honest text: a source
+    that simply has no data for Kazakhstan is not a technical failure, and
+    the panel must not make it look like one.
+    """
     registry: AdapterRegistry = app.state.registry
     return {
         "sources": [
-            {"name": adapter.name, "available": adapter.available()}
+            {
+                "name": adapter.name,
+                "available": adapter.available(),
+                "reason": adapter.reason,
+            }
             for adapter in registry.all()
         ]
     }
@@ -464,7 +475,9 @@ async def enrich(request: Request) -> dict[str, Any]:
             enriched.append({"supplier_id": supplier_id, "contacts": [],
                              "reason": "Сайт поставщика не указан"})
             continue
-        contacts = await enrich_from_site(
+        # One request to the supplier's site: the contacts and the product
+        # facts come from the same page, so it is downloaded once.
+        contacts, facts, _html = await read_supplier_site(
             site, provider, supplier.get("name") or supplier_id, slot=take_llm_slot,
         )
         for contact in contacts:
@@ -473,9 +486,6 @@ async def enrich(request: Request) -> dict[str, Any]:
                 "supplier_id": supplier_id,
                 **contact.to_row(),
             })
-        # The product facts come from the same page, so they are read in the
-        # same pass: no second request to the supplier's site.
-        facts = await read_facts_from_site(site)
         for fact in facts:
             store.upsert_fact(fact.to_row(supplier_id))
         enriched.append({

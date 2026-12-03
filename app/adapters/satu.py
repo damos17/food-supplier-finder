@@ -38,7 +38,10 @@ FIXTURES_PATH = (
 )
 
 # The category page. No query string, ever.
-CATALOG_URL_TEMPLATE = "https://satu.kz/{category}"
+# The site serves the Kazakh catalogue under /kz/ - the bare path redirects
+# there. @devops measured it from the server: without the prefix the
+# requests partly land on 404.
+CATALOG_URL_TEMPLATE = "https://satu.kz/kz/{category}"
 
 # The site's category slugs. The search query arrives in Russian, so the
 # common food categories are mapped to the slugs the site uses. A query that
@@ -72,6 +75,12 @@ CATEGORY_SLUGS: dict[str, str] = {
     "детское питание": "Detskoe-pitanie",
     "диетические": "Dieticheskie-produkty",
     "безглютеновые": "Bezglyutenovye-produkty-pitaniya",
+    "сладости": "Sladosti",
+    "икра": "Ikra",
+    "батончики": "Batonchiki",
+    "веганские": "Veganskie-vegetarianskie-produkty",
+    "вегетарианские": "Veganskie-vegetarianskie-produkty",
+    "продукты питания": "Produkty-pitaniya-napitki",
 }
 
 # Paths the site's robots.txt forbids.

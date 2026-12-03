@@ -177,20 +177,47 @@ async def enrich_from_site(site_url: str, provider, supplier_name: str,
 
     `slot` reserves one LLM call for the verification step.
     """
+    contacts, _facts, _html = await read_supplier_site(
+        site_url, provider, supplier_name, timeout=timeout, slot=slot,
+    )
+    return contacts
+
+
+async def read_supplier_site(
+    site_url: str,
+    provider,
+    supplier_name: str = "",
+    timeout: float = 10.0,
+    slot: Callable[[], bool] | None = None,
+) -> tuple[list[Contact], list[Fact], str]:
+    """Fetch a supplier's site once and read both the contacts and the facts.
+
+    The page is downloaded once: the contacts and the product facts come from
+    the same text, and asking twice would double the load on somebody else's
+    server for nothing.
+
+    Returns (contacts, facts, page text). The contacts are empty when the
+    URL is blocked or the fetch fails - enrichment is best-effort and never
+    breaks the search.
+    """
     try:
         url = apply_crawl_rules(site_url, FORBIDDEN_PATH_MARKERS)
     except UnsafeURLError as exc:
-        log.info("skip enrichment for %s: %s", supplier_name, exc)
-        return []
+        log.info("skip enrichment for %s: %s", supplier_name or site_url, exc)
+        return [], [], ""
 
     try:
         html, final_url = await safe_fetch(url, timeout=timeout)
     except Exception as exc:  # noqa: BLE001 - enrichment is optional
-        log.info("enrichment fetch failed for %s: %s", supplier_name, exc)
-        return []
+        log.info("enrichment fetch failed for %s: %s", supplier_name or site_url, exc)
+        return [], [], ""
 
-    contacts = extract_contacts(html, final_url)
-    return await verify_contacts(contacts, provider, supplier_name, slot=slot)
+    # The facts come from the same text, so they cost nothing extra.
+    facts = extract_facts(html, final_url)
+
+    candidates = extract_contacts(html, final_url)
+    contacts = await verify_contacts(candidates, provider, supplier_name, slot=slot)
+    return contacts, facts, html
 
 
 async def read_facts_from_site(site_url: str,

@@ -66,6 +66,15 @@ class SourceAdapter(ABC):
 
     name: str = "adapter"
 
+    # Why the adapter cannot serve the requested region, if it cannot.
+    # The codes are stable so the front end can show an honest text; the
+    # human wording belongs to the interface, not to the back end.
+    #
+    #   no_regional_coverage - the source works, but it has no data for the
+    #                         region this demo searches in. That is not a
+    #                         technical failure and must not look like one.
+    reason: str | None = None
+
     @abstractmethod
     def search(self, query: str, city: str | None = None, limit: int = 20) -> list[SupplierRecord]:
         """Return supplier records for a query. Must not raise on empty results."""

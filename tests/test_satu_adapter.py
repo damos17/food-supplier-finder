@@ -150,7 +150,13 @@ def test_the_category_is_the_product_name():
 def test_the_url_has_no_query_string():
     url = SatuLiveAdapter.catalog_url("овощи")
     assert "?" not in url
-    assert url == "https://satu.kz/Ovoschi-frukty-yagody-griby"
+    assert url == "https://satu.kz/kz/Ovoschi-frukty-yagody-griby"
+
+
+def test_the_url_uses_the_kz_prefix():
+    """The site serves the Kazakh catalogue under /kz/ - @devops measured it."""
+    url = SatuLiveAdapter.catalog_url("мука")
+    assert url.startswith("https://satu.kz/kz/")
 
 
 def test_a_category_with_a_query_string_is_refused():
@@ -172,16 +178,16 @@ def test_the_forbidden_path_is_caught_before_the_slug_is_built():
 
 def test_the_russian_query_is_mapped_to_the_site_slug():
     assert SatuLiveAdapter.catalog_url("овощи") == (
-        "https://satu.kz/Ovoschi-frukty-yagody-griby"
+        "https://satu.kz/kz/Ovoschi-frukty-yagody-griby"
     )
     assert SatuLiveAdapter.catalog_url("Мясо") == (
-        "https://satu.kz/Myaso-i-myasnaya-produktsiya"
+        "https://satu.kz/kz/Myaso-i-myasnaya-produktsiya"
     )
 
 
 def test_an_unknown_query_is_used_as_the_slug():
     assert SatuLiveAdapter.catalog_url("Produkty-pitaniya") == (
-        "https://satu.kz/Produkty-pitaniya"
+        "https://satu.kz/kz/Produkty-pitaniya"
     )
 
 
