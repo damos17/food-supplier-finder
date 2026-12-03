@@ -88,7 +88,7 @@ class SearchService:
     # -- main ---------------------------------------------------------------
     async def search(self, query: str, city_name: str | None, client_ip: str,
                      owner_token: str | None = None, source: str | None = None,
-                     limit: int = 20) -> SearchOutcome:
+                     limit: int = 20, bypass_cache: bool = False) -> SearchOutcome:
         run_id = uuid.uuid4().hex
         source_name = source or self.default_source
         # The source is looked up by its identity, so "satu" works in both
@@ -116,7 +116,12 @@ class SearchService:
         key = self.cache_key(query, city.name if city else None, source_name)
 
         # 1. cache first - unlimited
-        cached = self.store.cache_get(key)
+        # Skipped when the caller explicitly asks for a fresh answer (the
+        # demo warm-up): re-reading a stale cache entry under the same key
+        # would "refresh" the demo with yesterday's data and no one would
+        # notice, because cache_get() does not tell the caller how old the
+        # entry is unless it is read.
+        cached = None if bypass_cache else self.store.cache_get(key)
         if cached is not None:
             records = [self._record_from_row(row) for row in cached["payload"].get("suppliers", [])]
             outcome = SearchOutcome(suppliers=records, from_cache=True, run_id=run_id,

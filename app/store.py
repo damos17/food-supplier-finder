@@ -478,7 +478,12 @@ class SQLiteStore:
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET "
                 "payload=excluded.payload, created_at=excluded.created_at, "
                 "expires_at=excluded.expires_at, is_live=excluded.is_live, "
-                "is_pinned=excluded.is_pinned",
+                # A plain re-fetch of an already-pinned demo answer must not
+                # silently un-pin it: pinning only ever goes from 0 to 1
+                # here, never back down. @security's review on 222335c
+                # caught this before it bit anyone, see cache_pin() for the
+                # only way is_pinned is meant to flip the other way.
+                "is_pinned=MAX(cache.is_pinned, excluded.is_pinned)",
                 (cache_key, json.dumps(payload, ensure_ascii=False), now.isoformat(),
                  expires.isoformat(), 1 if is_live else 0, 1 if pinned else 0),
             )
