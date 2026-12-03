@@ -24,6 +24,7 @@ from typing import Any
 
 from .adapters.base import AdapterRegistry, SupplierRecord
 from .budget import BudgetManager, LimitDecision
+from .fetching import UnsafeURLError
 from .geo import resolve_city
 from .store import SQLiteStore
 
@@ -133,6 +134,19 @@ class SearchService:
         # 4. live search
         try:
             records = await self._live_search(adapter, query, city, limit)
+        except UnsafeURLError as exc:
+            # The query itself is refused: a category that is not part of
+            # the demo, a forbidden path, a query string. The source is
+            # fine, so the answer says what is wrong with the query and not
+            # that the source is down.
+            log.info("query refused for source=%s: %s", source_name, exc)
+            self.store.record_run(run_id, query, city.name if city else None, client_ip,
+                                  "degraded", "refused_query", str(exc))
+            return SearchOutcome(
+                suppliers=[], degraded=True,
+                reason=f"Запрос «{query}» не поддерживается этим источником",
+                limit=limit_info, run_id=run_id,
+            )
         except Exception as exc:  # noqa: BLE001 - degrade, do not 500
             log.warning("live search failed for source=%s: %s", source_name, exc)
             self.store.record_run(run_id, query, city.name if city else None, client_ip,

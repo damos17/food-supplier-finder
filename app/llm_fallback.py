@@ -77,7 +77,9 @@ MAX_TOKENS = 2000
 # How long a provider may take. The reasoning models spend most of the
 # time on the reasoning, and a request with ten suppliers needs more than
 # the thirty seconds of the plain HTTP timeout: measured, the answer for
-# ten suppliers arrives between twenty and forty seconds.
+# ten suppliers arrives between twenty and forty seconds. The timeout is
+# configurable so a slow provider can be given more room without a code
+# change.
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT_SECONDS", "90"))
 
 
