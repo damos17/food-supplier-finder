@@ -105,7 +105,6 @@ class TwoGisAdapter(SourceAdapter):
 
     def _to_record(self, item: dict[str, Any]) -> SupplierRecord:
         point = item.get("point") or {}
-        adm_div = item.get("adm_div") or {}
         address = item.get("address") or {}
         org = item.get("org") or {}
         contact = item.get("contact") or {}
@@ -118,7 +117,7 @@ class TwoGisAdapter(SourceAdapter):
             supplier_id=self._record_id(item),
             name=item.get("name") or item.get("full_name") or "Без названия",
             category=item.get("category_name"),
-            city=adm_div.get("city") or item.get("city"),
+            city=self._city_of(item) or item.get("city"),
             address=address.get("name") or item.get("address_name"),
             latitude=point.get("latitude"),
             longitude=point.get("longitude"),
@@ -133,6 +132,27 @@ class TwoGisAdapter(SourceAdapter):
             rating=item.get("rating"),
             raw=item,
         )
+
+    @staticmethod
+    def _city_of(item: dict[str, Any]) -> str | None:
+        """The city of an item.
+
+        The administrative division comes in two shapes. Without the
+        sub-fields it is an object with a "city" key; with them the API
+        answers with a LIST of divisions - country, region, city - each with
+        a type. The live path asks for the sub-fields, so the list is the
+        shape that actually arrives.
+        """
+        adm_div = item.get("adm_div")
+        if isinstance(adm_div, dict):
+            city = adm_div.get("city")
+            return city.get("name") if isinstance(city, dict) else city
+        if isinstance(adm_div, list):
+            for division in adm_div:
+                if isinstance(division, dict) and division.get("type") == "city":
+                    name = division.get("name")
+                    return name if isinstance(name, str) else None
+        return None
 
 
 class TwoGisLiveAdapter(TwoGisAdapter):

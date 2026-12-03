@@ -138,6 +138,32 @@ async def test_more_than_one_page_is_collected(monkeypatch: Any) -> None:
     assert client.requests[1]["page"] == 2
 
 
+def test_the_city_is_read_from_either_shape_of_adm_div() -> None:
+    """The live API sends adm_div as a list of divisions, not as an object.
+
+    With the sub-fields requested - items.adm_div.city and
+    items.adm_div.country - the API answers with a list of divisions, each
+    with a type. The fixture shape is an object. Both must give the city.
+    """
+    adapter = TwoGisLiveAdapter(api_key="k", base_url="https://example.invalid/3.0")
+
+    as_list = adapter._city_of({
+        "adm_div": [
+            {"id": "4", "name": "Казахстан", "type": "country"},
+            {"id": "7", "name": "Алматы", "type": "region"},
+            {"id": "8", "name": "Алматы", "type": "city"},
+        ],
+    })
+    as_object = adapter._city_of({"adm_div": {"city": {"name": "Астана"}}})
+    as_plain = adapter._city_of({"adm_div": {"city": "Астана"}})
+    missing = adapter._city_of({"adm_div": None})
+
+    assert as_list == "Алматы"
+    assert as_object == "Астана"
+    assert as_plain == "Астана"
+    assert missing is None
+
+
 @pytest.mark.asyncio
 async def test_a_reasoning_model_without_content_reports_the_budget(monkeypatch: Any) -> None:
     """No content with finish_reason=length is a budget problem, not a shape problem."""
