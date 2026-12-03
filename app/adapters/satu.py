@@ -84,7 +84,45 @@ FOOD_SLUGS: dict[str, str] = {
 }
 
 # Paths the site's robots.txt forbids.
-FORBIDDEN_PATH_MARKERS = ("/search", "/company-contacts", "/for-you")
+# The paths the site's robots.txt forbids for every user agent. The
+# adapter only builds /kz/{slug} URLs out of a fixed list, so it cannot
+# reach them - the list is here so that a future change cannot.
+FORBIDDEN_PATH_MARKERS = (
+    "/search",
+    "/company-contacts",
+    "/for-you",
+    "/account",
+    "/admin",
+    "/ads.txt",
+    "/cabinet",
+    "/context/",
+    "/error/",
+    "/feedback/",
+    "/data/",
+    "/download/",
+    "/fileadmin/",
+    "/files/",
+    "/image/",
+    "/images/",
+    "/img/",
+    "/opensearch.xml",
+    "/opinions/create",
+    "/product_opinion/create",
+    "/product_view/",
+    "/redirect",
+    "/remote",
+    "/shop_settings/",
+    "/shopping_cart",
+    "/social_auth/",
+    "/tracker/",
+    "/upload/",
+    "/wa-data/",
+    "/map/frame_map",
+    "/order_mobile",
+    "/order_v2",
+    "/preview",
+    "/partner_links",
+)
 
 # The JSON-LD block and the GraphQL state.
 _LD_JSON_RE = re.compile(

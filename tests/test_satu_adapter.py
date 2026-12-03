@@ -221,6 +221,23 @@ def test_a_non_food_category_is_refused_with_a_clear_message():
     assert "food category" in str(excinfo.value)
 
 
+def test_the_forbidden_paths_of_the_robots_are_blocked():
+    """The paths the site's robots.txt forbids never reach the site."""
+    for path in [
+        "search/ovoshchi", "/company-contacts", "for-you", "admin",
+        "cabinet", "context/x", "remote/x", "shopping_cart",
+        "images/a.png", "data/x", "upload/x",
+    ]:
+        with pytest.raises(UnsafeURLError):
+            SatuLiveAdapter.catalog_url(path)
+
+
+def test_a_query_string_is_refused():
+    """The site forbids a query string - no query is ever built."""
+    with pytest.raises(UnsafeURLError):
+        SatuLiveAdapter.catalog_url("овощи?city=Алматы")
+
+
 # --- the city names --------------------------------------------------------
 def test_the_city_is_normalised():
     assert normalise_city("г. Алматы") == "Алматы"
