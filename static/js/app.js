@@ -5,6 +5,14 @@
  * textContent, never innerHTML, so notes/addresses/names cannot carry XSS.
  */
 (() => {
+  // How the sources are named for the reader. The identity of a source is
+  // the name of the server - this is only the label in the selector.
+  const SOURCE_LABELS = {
+    '2gis': '2ГИС',
+    'satu': 'satu.kz — каталог с ценами',
+    'satom': 'satom.ru',
+  };
+
   const NA = () => {
     const s = document.createElement('span');
     s.className = 'na';
@@ -71,9 +79,37 @@
 
   async function loadSources() {
     const box = document.getElementById('sources');
+    const select = document.getElementById('sourceSelect');
     try {
       const data = await getJSON('/api/sources');
       box.innerHTML = '';
+      // The source of the search comes from the same list as the panel:
+      // a source that is not in the panel must not be in the selector
+      // either, and a source that is in the panel has to be reachable.
+      // The names come from the server, never from a hardcoded list.
+      if (select) {
+        const previous = select.value;
+        select.innerHTML = '';
+        for (const s of data.sources) {
+          const option = document.createElement('option');
+          option.value = s.name;
+          option.textContent = SOURCE_LABELS[s.name] || s.name;
+          // A source that cannot serve the region is not offered: satom
+          // only mirrors Russian cities, so a search against it would
+          // answer with data that has nothing to do with Kazakhstan.
+          option.disabled = !s.available || Boolean(s.reason);
+          select.appendChild(option);
+        }
+        // The server says which source the search uses by default - the
+        // interface must not decide that on its own.
+        const preferred = data.sources.find(
+          (s) => s.default && s.available && !s.reason);
+        if (preferred) {
+          select.value = preferred.name;
+        } else if (previous && select.querySelector(`option[value="${previous}"]`)) {
+          select.value = previous;
+        }
+      }
       for (const s of data.sources) {
         const chip = document.createElement('span');
         chip.className = 'source-chip ' + (s.available ? 'source-chip--ok' : 'source-chip--down');

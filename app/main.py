@@ -221,6 +221,11 @@ async def lifespan(app: FastAPI):
     app.state.service = SearchService(
         store, budget, registry,
         cache_ttl=int(os.getenv("CACHE_TTL_SECONDS", "3600")),
+        # satu.kz is the default: it is the source that carries the prices
+        # and, after the enrichment, the phone of the supplier. 2GIS is a
+        # directory - it lists the companies well but without the prices,
+        # and its phone is a paid field.
+        default_source=os.getenv("DEFAULT_SOURCE", "satu"),
     )
     app.state.llm = build_provider_chain()
     log.info(
@@ -321,6 +326,7 @@ def sources() -> dict[str, Any]:
     the panel must not make it look like one.
     """
     registry: AdapterRegistry = app.state.registry
+    default_source = app.state.service.default_source
     return {
         "sources": [
             {
@@ -328,6 +334,7 @@ def sources() -> dict[str, Any]:
                 "available": adapter.available(),
                 "reason": adapter.reason,
                 "mode": adapter.mode,
+                "default": adapter.identity() == default_source,
             }
             for adapter in registry.all()
         ]
