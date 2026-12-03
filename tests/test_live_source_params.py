@@ -138,6 +138,56 @@ async def test_more_than_one_page_is_collected(monkeypatch: Any) -> None:
     assert client.requests[1]["page"] == 2
 
 
+@pytest.mark.asyncio
+async def test_only_the_top_suppliers_go_to_the_model(monkeypatch: Any) -> None:
+    """A long list does not fit into the token budget and does not parse.
+
+    The model writes its reasoning before the JSON array, so with twenty
+    suppliers the answer comes back cut in the middle and the field stays
+    empty without any visible error. Ten lines parse every time.
+    """
+    from app import main as app_main
+
+    seen: list[int] = []
+
+    class _Provider:
+        async def summarize(self, prompt: str, slot: Any = None) -> str:
+            seen.append(prompt.count("supplier_id="))
+            return "[]"
+
+    monkeypatch.setattr(app_main.app.state, "llm", _Provider(), raising=False)
+    monkeypatch.setattr(app_main.app.state, "budget", _FakeBudget(), raising=False)
+    assert app_main.WHY_CONTACT_LIMIT == 10
+
+    suppliers = [{"supplier_id": f"s{i}", "name": f"Поставщик {i}"} for i in range(25)]
+    request = _FakeRequest()
+    await app_main._why_contact_for(suppliers, request)
+
+    assert seen == [10], "the model must only see the first ten suppliers"
+
+
+class _FakeRequest:
+    """The smallest request the budget and the client ip need."""
+
+    client = None
+    headers: dict = {}
+
+    def __init__(self) -> None:
+        self.client = None
+        self.headers = {}
+
+
+class _FakeDecision:
+    allowed = True
+
+
+class _FakeBudget:
+    """A budget that always allows one more question."""
+
+    def reserve_llm(self, ip: str, token: str | None) -> _FakeDecision:
+        return _FakeDecision()
+
+
 def test_the_city_is_read_from_either_shape_of_adm_div() -> None:
     """The live API sends adm_div as a list of divisions, not as an object.
 

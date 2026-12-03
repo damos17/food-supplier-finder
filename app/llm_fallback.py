@@ -131,6 +131,7 @@ class MiniMaxProvider(_BaseHTTPProvider):
     api_key: str
     model: str
     name: str = PROVIDER_MINIMAX
+    max_tokens: int = MAX_TOKENS
 
     async def summarize(self, prompt: str, slot: Callable[[], bool] | None = None) -> str:
         started = time.perf_counter()
@@ -143,7 +144,7 @@ class MiniMaxProvider(_BaseHTTPProvider):
                         "model": self.model,
                         "messages": [{"role": "user", "content": prompt}],
                         "temperature": 0,
-                        "max_tokens": MAX_TOKENS,
+                        "max_tokens": self.max_tokens,
                     },
                 )
                 response.raise_for_status()
@@ -180,6 +181,7 @@ class OpenCodeGoProvider(_BaseHTTPProvider):
     base_url: str = ""
     transport: str = ""
     name: str = PROVIDER_OPENCODE_GO
+    max_tokens: int = MAX_TOKENS
 
     def __post_init__(self) -> None:
         if not self.transport:
@@ -205,14 +207,14 @@ class OpenCodeGoProvider(_BaseHTTPProvider):
         if self.transport == "messages":
             return {
                 "model": self.model,
-                "max_tokens": MAX_TOKENS,
+                "max_tokens": self.max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             }
         return {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": self.max_tokens,
         }
 
     def _extract(self, data: dict[str, Any]) -> str:
