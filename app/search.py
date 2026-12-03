@@ -48,6 +48,12 @@ class SearchOutcome:
     # interface says so instead of passing the cut-off count for the
     # total.
     truncated: bool = False
+    # The answer came from the cache. The date says when the data was
+    # collected: the prices of a demo are not today's prices, and the
+    # reviewer must see that.
+    collected_at: str | None = None
+    # The entry is pinned: it does not expire. The demo answers are.
+    pinned: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -58,6 +64,8 @@ class SearchOutcome:
             "limit": self.limit,
             "run_id": self.run_id,
             "truncated": self.truncated,
+            "collected_at": self.collected_at,
+            "pinned": self.pinned,
         }
 
 
@@ -112,7 +120,9 @@ class SearchService:
         if cached is not None:
             records = [self._record_from_row(row) for row in cached["payload"].get("suppliers", [])]
             outcome = SearchOutcome(suppliers=records, from_cache=True, run_id=run_id,
-                                    reason="Отдано из кэша", cache_key=key)
+                                    reason="Отдано из кэша", cache_key=key,
+                                    collected_at=cached.get("created_at"),
+                                    pinned=bool(cached.get("is_pinned")))
             self.store.record_run(run_id, query, city.name if city else None, client_ip,
                                   "cache", "hit")
             return outcome

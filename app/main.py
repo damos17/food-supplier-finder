@@ -312,6 +312,29 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.get("/api/demo-queries")
+def demo_queries() -> dict[str, Any]:
+    """The demo queries, with the city of each.
+
+    The list comes from the same place the warm-up takes it from, so the
+    hints under the search field and the pinned answers cannot drift
+    apart.
+    """
+    from .prewarm import DEMO_QUERIES
+
+    return {
+        "queries": [
+            {
+                "query": q.query,
+                "city": q.city,
+                "source": q.source,
+                "shows": q.shows,
+            }
+            for q in DEMO_QUERIES
+        ]
+    }
+
+
 @app.get("/api/sources")
 def sources() -> dict[str, Any]:
     """The source panel.

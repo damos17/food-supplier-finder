@@ -98,7 +98,11 @@ CREATE TABLE IF NOT EXISTS cache (
     payload      TEXT NOT NULL,
     created_at   TEXT NOT NULL,
     expires_at   TEXT NOT NULL,
-    is_live      INTEGER NOT NULL DEFAULT 0
+    is_live      INTEGER NOT NULL DEFAULT 0,
+    -- A pinned entry does not expire. It holds the demo answers: the
+    -- reviewer opens the demo days later, and a TTL would send the
+    -- request back to the live path, where the limits are.
+    is_pinned    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -124,6 +128,7 @@ CREATE INDEX IF NOT EXISTS idx_suppliers_city ON suppliers(city);
 CREATE INDEX IF NOT EXISTS idx_suppliers_source ON suppliers(source);
 CREATE INDEX IF NOT EXISTS idx_offers_supplier ON offers(supplier_id);
 CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache(expires_at);
+CREATE INDEX IF NOT EXISTS idx_cache_pinned ON cache(is_pinned);
 CREATE INDEX IF NOT EXISTS idx_usage_bucket ON usage_counters(bucket_date);
 """
 
@@ -158,7 +163,31 @@ class SQLiteStore:
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
+            # The migration comes first: the schema script creates the
+            # index on is_pinned, and an old database has no such column
+            # yet.
+            self._migrate(conn)
             conn.executescript(SCHEMA)
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Bring an existing database up to the current schema.
+
+        The demo database on the stand was created before the pinned
+        flag existed, so a column is added here rather than in the
+        schema script: CREATE TABLE IF NOT EXISTS does not touch a table
+        that is already there.
+        """
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(cache)")}
+        if not columns:
+            # A fresh database: the table does not exist yet, and the
+            # schema script creates it with the column.
+            return
+        if "is_pinned" not in columns:
+            conn.execute(
+                "ALTER TABLE cache ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0"
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cache_pinned ON cache(is_pinned)")
 
     # -- suppliers ----------------------------------------------------------
     def upsert_supplier(self, supplier: dict[str, Any]) -> None:
@@ -425,29 +454,60 @@ class SQLiteStore:
             if not row:
                 return None
             item = dict(row)
+            # A pinned entry has no expiry. It holds the demo answers: the
+            # reviewer opens the demo days later, and a TTL would send the
+            # request back to the live path, where the limits are.
+            if item.get("is_pinned"):
+                item["payload"] = json.loads(item["payload"])
+                return item
             if item["expires_at"] <= _now_iso():
-                conn.execute("DELETE FROM cache WHERE cache_key = ?", (cache_key,))
+                conn.execute("DELETE FROM cache WHERE cache_key = ? AND is_pinned = 0",
+                             (cache_key,))
                 return None
             item["payload"] = json.loads(item["payload"])
             return item
 
-    def cache_put(self, cache_key: str, payload: Any, ttl_seconds: int, is_live: bool = False) -> None:
+    def cache_put(self, cache_key: str, payload: Any, ttl_seconds: int, is_live: bool = False,
+                  pinned: bool = False) -> None:
         from datetime import datetime, timedelta, timezone
         now = datetime.now(timezone.utc)
         expires = now + timedelta(seconds=ttl_seconds)
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT INTO cache (cache_key, payload, created_at, expires_at, is_live) "
-                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET "
+                "INSERT INTO cache (cache_key, payload, created_at, expires_at, is_live, is_pinned) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET "
                 "payload=excluded.payload, created_at=excluded.created_at, "
-                "expires_at=excluded.expires_at, is_live=excluded.is_live",
+                "expires_at=excluded.expires_at, is_live=excluded.is_live, "
+                "is_pinned=excluded.is_pinned",
                 (cache_key, json.dumps(payload, ensure_ascii=False), now.isoformat(),
-                 expires.isoformat(), 1 if is_live else 0),
+                 expires.isoformat(), 1 if is_live else 0, 1 if pinned else 0),
             )
 
-    def cache_purge_expired(self) -> int:
+    def cache_pin(self, cache_key: str) -> None:
+        """Pin a cache entry so it does not expire.
+
+        The demo answers are pinned: they must survive the three weeks
+        between the letter and the review.
+        """
         with self._lock, self._connect() as conn:
-            cur = conn.execute("DELETE FROM cache WHERE expires_at <= ?", (_now_iso(),))
+            conn.execute("UPDATE cache SET is_pinned = 1 WHERE cache_key = ?", (cache_key,))
+
+    def cache_is_pinned(self, cache_key: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT is_pinned FROM cache WHERE cache_key = ?",
+                               (cache_key,)).fetchone()
+            return bool(row["is_pinned"]) if row else False
+
+    def cache_purge_expired(self) -> int:
+        """Drop the expired entries.
+
+        The pinned ones stay: they are the demo, and they are not stale
+        in the way a cache entry is.
+        """
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM cache WHERE expires_at <= ? AND is_pinned = 0", (_now_iso(),)
+            )
             return cur.rowcount
 
     # -- runs ---------------------------------------------------------------

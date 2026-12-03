@@ -181,6 +181,41 @@
     } catch (_) { /* city autocomplete is a nicety, not required */ }
   }
 
+  // ---------- demo queries ----------
+
+  // The hints under the search field. They come from the API, and the
+  // API takes them from the same list the warm-up takes them from, so
+  // a hint always points at a query that has a pinned answer.
+  async function loadDemoHints() {
+    const list = document.getElementById('demoHintsList');
+    if (!list) return;
+    try {
+      const d = await getJSON('/api/demo-queries');
+      list.innerHTML = '';
+      for (const q of d.queries) {
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'demo-hints__btn';
+        btn.textContent = q.query + ' — ' + q.city;
+        btn.title = q.shows || '';
+        btn.addEventListener('click', () => {
+          document.getElementById('qInput').value = q.query;
+          document.getElementById('cityInput').value = q.city;
+          form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit'));
+        });
+        li.appendChild(btn);
+        if (q.shows) {
+          const note = document.createElement('span');
+          note.className = 'demo-hints__shows';
+          note.textContent = q.shows;
+          li.appendChild(note);
+        }
+        list.appendChild(li);
+      }
+    } catch (_) { /* the hints are a nicety, not required */ }
+  }
+
   // ---------- search ----------
 
   const form = document.getElementById('searchForm');
@@ -579,8 +614,26 @@
       if (data.reason && data.reason.toLowerCase().includes('недоступен')) return [data.reason, 'error'];
       return [data.reason || 'Запрос не выполнен', 'error'];
     }
-    if (data.from_cache) return [data.reason || 'Отдано из кэша', 'cache'];
+    if (data.from_cache) {
+      // The prices of a cached answer are the prices of the day it was
+      // collected. The reviewer must see that, not guess it.
+      const collected = collectedOn(data.collected_at);
+      const base = data.reason || 'Отдано из кэша';
+      return [collected ? base + ' · ' + collected : base, 'cache'];
+    }
     return [null, null];
+  }
+
+  // The day the data was collected, in the words a reader understands.
+  function collectedOn(stamp) {
+    if (!stamp) return '';
+    const date = new Date(stamp);
+    if (isNaN(date.getTime())) return '';
+    const day = date.getDate();
+    const month = date.getMonth() + 1;
+    const year = date.getFullYear();
+    const pad = (n) => (n < 10 ? '0' + n : String(n));
+    return `данные собраны ${pad(day)}.${pad(month)}.${year}`;
   }
 
   form.addEventListener('submit', async (e) => {
@@ -973,5 +1026,6 @@
 
   loadSources();
   loadCities();
+  loadDemoHints();
   refreshLimits();
 })();
