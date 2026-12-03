@@ -141,9 +141,19 @@ def test_the_price_is_always_approximate():
     assert all(item["price_approximate"] is True for item in items)
 
 
-def test_the_category_is_the_product_name():
+def test_the_category_is_the_category_of_the_page():
+    """The category is what the page is, not the name of one product.
+
+    The product is an offer of the supplier and has its own field, so a
+    search for a category ("овощи") can match.
+    """
     items = parse_catalog_html(PAGE)
-    assert items[0]["category"] == "Мука пшеничная 1 кг"
+    assert items[0]["category"] == "Мука"
+
+
+def test_the_product_title_is_kept_apart():
+    items = parse_catalog_html(PAGE)
+    assert items[0]["product_title"] == "Мука пшеничная 1 кг"
 
 
 # --- the crawl rules -------------------------------------------------------
@@ -180,15 +190,35 @@ def test_the_russian_query_is_mapped_to_the_site_slug():
     assert SatuLiveAdapter.catalog_url("овощи") == (
         "https://satu.kz/kz/Ovoschi-frukty-yagody-griby"
     )
-    assert SatuLiveAdapter.catalog_url("Мясо") == (
-        "https://satu.kz/kz/Myaso-i-myasnaya-produktsiya"
+    assert SatuLiveAdapter.catalog_url("молочные продукты") == (
+        "https://satu.kz/kz/Molochnye-produkty"
+    )
+    assert SatuLiveAdapter.catalog_url("напитки") == (
+        "https://satu.kz/kz/Napitki"
     )
 
 
-def test_an_unknown_query_is_used_as_the_slug():
-    assert SatuLiveAdapter.catalog_url("Produkty-pitaniya") == (
-        "https://satu.kz/kz/Produkty-pitaniya"
-    )
+def test_every_food_category_resolves_to_its_slug():
+    """Each of the five categories of the demo reaches its own page."""
+    from app.adapters.satu import FOOD_SLUGS
+
+    for name, slug in FOOD_SLUGS.items():
+        assert SatuLiveAdapter.catalog_url(name) == (
+            f"https://satu.kz/kz/{slug}"
+        ), name
+
+
+def test_only_the_five_food_categories_are_reachable():
+    """@product cut the non-food sections out of the demo."""
+    for query in ["Дом и сад", "Строительство", "Инструмент", "Мясо"]:
+        with pytest.raises(UnsafeURLError):
+            SatuLiveAdapter.catalog_url(query)
+
+
+def test_a_non_food_category_is_refused_with_a_clear_message():
+    with pytest.raises(UnsafeURLError) as excinfo:
+        SatuLiveAdapter.catalog_url("Инструмент")
+    assert "food category" in str(excinfo.value)
 
 
 # --- the city names --------------------------------------------------------
@@ -205,8 +235,7 @@ def test_the_fixture_adapter_returns_the_offline_data():
     adapter = SatuAdapter()
     if not adapter.available():
         pytest.skip("the fixture file is not there")
-    # The offline data is one category of dried fruit and nuts.
-    records = adapter.search("изюм", city="Алматы")
+    records = adapter.search("овощи", city="Алматы")
     assert records
     for record in records:
         assert record.source == "satu"
@@ -215,9 +244,136 @@ def test_the_fixture_adapter_returns_the_offline_data():
         assert record.price_currency == "KZT"
 
 
+def test_a_search_for_a_category_finds_the_suppliers_of_that_category():
+    """@qa reported that "овощи" found nothing on the stand."""
+    adapter = SatuAdapter()
+    if not adapter.available():
+        pytest.skip("the fixture file is not there")
+    records = adapter.search("овощи", city="Алматы")
+    assert records
+    assert all("овощи" in (record.category or "").lower() for record in records)
+
+
+def test_a_search_for_a_product_finds_it():
+    """A search for a product finds the supplier that sells it."""
+    adapter = SatuAdapter()
+    if not adapter.available():
+        pytest.skip("the fixture file is not there")
+    records = adapter.search("бакалея", city="Алматы")
+    assert records
+    assert all(
+        "бакалея" in (record.category or "").lower()
+        or "бакалея" in str(record.raw.get("category_ru", "")).lower()
+        for record in records
+    )
+
+
+def test_the_fixture_has_the_five_food_categories():
+    """Only food categories - @product cut the rest out of the demo."""
+    adapter = SatuAdapter()
+    if not adapter.available():
+        pytest.skip("the fixture file is not there")
+    categories = {
+        str(item.get("category_ru"))
+        for item in adapter._load()
+        if item.get("category_ru")
+    }
+    assert categories == {
+        "напитки", "овощи и фрукты", "бакалея",
+        "молочные продукты", "хлебобулочные",
+    }, categories
+
+
+def test_the_fixture_has_no_generic_brand_names():
+    """"Собственное производство" is a label, not a supplier."""
+    adapter = SatuAdapter()
+    if not adapter.available():
+        pytest.skip("the fixture file is not there")
+    for item in adapter._load():
+        name = str(item.get("name", "")).lower()
+        assert "собственное производство" not in name, item
+        assert "производство" not in name, item
+
+
+def test_every_fixture_record_has_a_price():
+    adapter = SatuAdapter()
+    if not adapter.available():
+        pytest.skip("the fixture file is not there")
+    for item in adapter._load():
+        assert item.get("price_from") is not None, item
+        assert item.get("price_currency") == "KZT", item
+
+
+# --- a company that sells something else ------------------------------------
+PAGE_WITH_OTHER_SELLER = """
+<html><head>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"ItemList","name":"Овощи",
+ "itemListElement":[
+  {"@type":"ListItem","position":1,"item":{"@type":"Product",
+   "name":"Инжир сушёный","url":"https://satu.kz/p120170210-fig.html",
+   "offers":{"@type":"Offer","price":"5800","priceCurrency":"KZT"}}},
+  {"@type":"ListItem","position":2,"item":{"@type":"Product",
+   "name":"Садовый инструмент","url":"https://satu.kz/p120170211-instrument.html",
+   "offers":{"@type":"Offer","price":"900","priceCurrency":"KZT"}}}
+ ]}
+</script>
+</head><body>
+<script>
+{"state":[
+ {"name":"Инжир сушёный",
+  "report_start_chat_url":"https://my.satu.kz/x?company_id=344982&product_id=120170210"},
+ {"name":"Садовый инструмент",
+  "report_start_chat_url":"https://my.satu.kz/x?company_id=999001&product_id=120170211"}
+],
+ "company":{"id":344982,"__typename":"Company","name":"DFK food","slug":"dfk",
+   "regionName":"г. Алматы","countryName":"Казахстан","inTopSegment":false,
+   "isService":false,"opinionStats":{"id":344982,"opinionTotal":0}}},
+ {"company":{"id":999001,"__typename":"Company","name":"Protool.kz","slug":"protool",
+   "regionName":"г. Алматы","countryName":"Казахстан","inTopSegment":true,
+   "isService":false,"opinionStats":{"id":999001,"opinionTotal":0}}}
+]}</script>
+</body></html>
+"""
+
+
+def test_the_flag_of_the_company_is_read():
+    """`inTopSegment` is the site's own mark of a company from elsewhere."""
+    companies = parse_companies(PAGE_WITH_OTHER_SELLER)
+    assert companies["344982"]["in_top_segment"] == "false"
+    assert companies["999001"]["in_top_segment"] == "true"
+
+
+def test_a_company_from_another_segment_is_not_shown():
+    """A tool store among the vegetables is not a food supplier."""
+    items = parse_catalog_html(PAGE_WITH_OTHER_SELLER)
+    names = [item["name"] for item in items]
+    assert "DFK food" in names
+    assert "Protool.kz" not in names
+    assert "Садовый инструмент" not in str(items)
+
+
+def test_the_flag_defaults_to_false_when_the_page_has_none():
+    """The older pages have no flag - nothing is dropped by accident."""
+    companies = parse_companies(PAGE)
+    assert all(c["in_top_segment"] == "false" for c in companies.values())
+
+
+def test_a_listing_without_a_company_is_skipped():
+    """A product whose company is unknown has no supplier behind it.
+
+    The brand of the listing is not a company - it is often a generic
+    label like "Собственное производство".
+    """
+    items = parse_catalog_html(PAGE)
+    assert all(item["name"] != "Собственное производство" for item in items)
+    for item in items:
+        assert item["name"] in ("ТОО Ламкор", "Астана Фудс")
+
+
 def test_the_fixture_adapter_filters_by_city():
     adapter = SatuAdapter()
     if not adapter.available():
         pytest.skip("the fixture file is not there")
-    records = adapter.search("изюм", city="Астана")
+    records = adapter.search("овощи", city="Астана")
     assert all(record.city == "Астана" for record in records)

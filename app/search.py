@@ -72,9 +72,15 @@ class SearchService:
                      limit: int = 20) -> SearchOutcome:
         run_id = uuid.uuid4().hex
         source_name = source or self.default_source
-        adapter = self.registry.get(source_name)
+        # The source is looked up by its identity, so "satu" works in both
+        # the fixture and the live mode, and the cache key is the same in
+        # both - otherwise the mode switch would invalidate the cache.
+        adapter = self.registry.get_by_identity(source_name)
+        if adapter is None:
+            adapter = self.registry.get(source_name)
         if adapter is None:
             raise LookupError(f"unknown source: {source_name}")
+        source_name = adapter.identity()
 
         city = resolve_city(city_name) if city_name else None
         if city_name and city is None:

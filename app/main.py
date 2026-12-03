@@ -31,7 +31,7 @@ from .adapters.satu import SatuAdapter, SatuLiveAdapter
 from .adapters.satom import SatomAdapter, SatomLiveAdapter
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
 from .budget import BudgetManager
-from .enrichment import enrich_from_site, read_facts_from_site, read_supplier_site
+from .enrichment import read_supplier_site
 from .geo import list_cities, resolve_city
 from .llm import MockLLMProvider, build_provider, build_summarizer_prompt
 from .llm_fallback import FallbackLLMProvider, LLMUnavailable, build_provider_chain
@@ -163,26 +163,27 @@ async def lifespan(app: FastAPI):
     # be rejected and would burn attempts for nothing.
     mode = os.getenv("MODE", "mock").strip().lower()
     if mode == "live" and key:
-        registry.register(TwoGisLiveAdapter(
+        registry.register_source(TwoGisLiveAdapter(
             api_key=key,
             base_url=os.getenv("TWOGIS_BASE_URL", "https://catalog.api.2gis.com/3.0"),
         ))
-    elif key and mode != "live":
-        log.info("TWOGIS_API_KEY is set but MODE=%s: staying on fixtures", mode)
-    registry.register(TwoGisAdapter())
+    else:
+        if key and mode != "live":
+            log.info("TWOGIS_API_KEY is set but MODE=%s: staying on fixtures", mode)
+        registry.register_source(TwoGisAdapter())
 
     if os.getenv("SATOM_MODE", "fixture").lower() == "live":
-        registry.register(SatomLiveAdapter())
+        registry.register_source(SatomLiveAdapter())
     else:
-        registry.register(SatomAdapter())
+        registry.register_source(SatomAdapter())
 
     # satu.kz is the source that actually covers Kazakhstan: satom only
     # mirrors Russian cities. Both can be registered - the panel shows every
     # source and the search merges the results.
     if os.getenv("SATU_MODE", "fixture").lower() == "live":
-        registry.register(SatuLiveAdapter())
+        registry.register_source(SatuLiveAdapter())
     else:
-        registry.register(SatuAdapter())
+        registry.register_source(SatuAdapter())
 
     app.state.store = store
     app.state.budget = budget
@@ -276,6 +277,10 @@ def health() -> dict[str, Any]:
 def sources() -> dict[str, Any]:
     """The source panel.
 
+    `name` is the identity of the source and does not change with the mode:
+    the same source reads "satu" whether the data comes from the fixtures or
+    from the site. `mode` says where the data comes from right now.
+
     `reason` says why a source cannot serve this region, when it cannot.
     The code is stable so the front end can show an honest text: a source
     that simply has no data for Kazakhstan is not a technical failure, and
@@ -285,9 +290,10 @@ def sources() -> dict[str, Any]:
     return {
         "sources": [
             {
-                "name": adapter.name,
+                "name": adapter.identity(),
                 "available": adapter.available(),
                 "reason": adapter.reason,
+                "mode": adapter.mode,
             }
             for adapter in registry.all()
         ]

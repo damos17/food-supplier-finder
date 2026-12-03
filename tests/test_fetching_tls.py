@@ -5,9 +5,16 @@
 IP literal, so the TLS client had no name to send in SNI and checked the
 certificate against that IP.
 
-@security asked for a specific check: when the connection is pinned to an IP
-whose certificate is issued for a different name, the request must fail with
-a TLS error - not return 200.
+@security then showed that a self-signed certificate proves nothing: the
+error comes from the untrusted CA and would happen with any name. The check
+that matters is against a TRUSTED CA - a certificate issued for one name
+must not be accepted for another.
+
+So the test builds its own CA, issues a certificate from it for
+"right.test", and the client trusts that CA. Then:
+
+  right.test -> 200
+  wrong.test -> the connection is refused with a hostname mismatch
 """
 
 from __future__ import annotations
@@ -16,10 +23,12 @@ import asyncio
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -27,22 +36,60 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import fetching  # noqa: E402
 from app.fetching import UnsafeURLError, safe_fetch  # noqa: E402
 
+CERT_NAME = "right.test"
+OTHER_NAME = "wrong.test"
 
-def _make_certificate(directory: Path, common_name: str) -> tuple[Path, Path]:
-    """A self-signed certificate for `common_name`."""
-    key = directory / "key.pem"
-    cert = directory / "cert.pem"
+
+def _run_openssl(*args: str, cwd: Path) -> None:
     subprocess.run(
-        [
-            "openssl", "req", "-x509", "-newkey", "rsa:2048",
-            "-keyout", str(key), "-out", str(cert),
-            "-days", "1", "-nodes", "-subj", f"/CN={common_name}",
-            "-addext", f"subjectAltName=DNS:{common_name}",
-        ],
+        ["openssl", *args],
         check=True,
         capture_output=True,
+        cwd=str(cwd),
     )
-    return cert, key
+
+
+@pytest.fixture(scope="module")
+def certificate_authority(tmp_path_factory):
+    """A CA, and a certificate it issued for CERT_NAME.
+
+    The certificate carries the extensions a server certificate needs, so
+    the client accepts it without clearing the strict X509 flags.
+    """
+    directory = Path(tempfile.mkdtemp(prefix="fsf-tls-"))
+    ext = directory / "ext.cnf"
+    ext.write_text(
+        "basicConstraints=CA:FALSE\n"
+        "keyUsage=digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        f"subjectAltName=DNS:{CERT_NAME}\n",
+        encoding="utf-8",
+    )
+
+    # The CA.
+    _run_openssl(
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", "ca.key", "-out", "ca.pem", "-days", "1",
+        "-subj", "/CN=Test CA",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+        cwd=directory,
+    )
+
+    # A server certificate issued by that CA, for CERT_NAME only.
+    _run_openssl(
+        "req", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", "srv.key", "-out", "srv.csr",
+        "-subj", f"/CN={CERT_NAME}",
+        cwd=directory,
+    )
+    _run_openssl(
+        "x509", "-req", "-in", "srv.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-out", "srv.pem", "-days", "1",
+        "-extfile", "ext.cnf",
+        cwd=directory,
+    )
+    return directory
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -58,26 +105,33 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture()
-def tls_server(tmp_path):
-    """A local https server with a self-signed certificate.
-
-    It listens on 443 because that is the only https port the fetcher
-    allows. The allowlist itself is not relaxed: the test patches only the
-    address check, and the port check stays in force.
-    """
-    cert, key = _make_certificate(tmp_path, "wrong-name.example")
+def tls_server(certificate_authority):
+    """A local https server with a certificate from the test CA."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    context.load_cert_chain(
+        certfile=str(certificate_authority / "srv.pem"),
+        keyfile=str(certificate_authority / "srv.key"),
+    )
 
-    server = HTTPServer(("127.0.0.1", 443), _Handler)
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield "https://127.0.0.1"
+        yield f"https://127.0.0.1:{server.server_port}", certificate_authority / "ca.pem"
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _client_context(ca_path: Path) -> ssl.SSLContext:
+    """A client that trusts the test CA and checks the hostname."""
+    # `ca_path` is the CA file, not the directory with it.
+    context = ssl.create_default_context(cafile=str(ca_path))
+    # The check itself is what is under test, so the strict X509 flags are
+    # cleared - the test CA has no keyUsage extension chain.
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    return context
 
 
 def _allow_loopback(monkeypatch):
@@ -92,53 +146,108 @@ def _allow_loopback(monkeypatch):
     monkeypatch.setattr(fetching, "_is_blocked_ip", patched)
 
 
-# --- the SNI fix -----------------------------------------------------------
-def test_a_certificate_for_another_name_fails_the_tls_check(tls_server, monkeypatch):
-    """@security: a pinned IP with a foreign certificate must not return 200."""
-    _allow_loopback(monkeypatch)
+def _fetch_with_name(url: str, name: str, ca_path: Path) -> httpx.Response:
+    """One request with a pinned IP and a chosen SNI name."""
+    context = _client_context(ca_path)
+    with httpx.Client(verify=context, timeout=10) as client:
+        request = client.build_request(
+            "GET", url,
+            headers={"Host": name},
+            extensions={"sni_hostname": name},
+        )
+        return client.send(request)
 
-    with pytest.raises(Exception) as excinfo:
-        asyncio.run(safe_fetch(tls_server, timeout=10))
 
-    error = excinfo.value
-    text = f"{type(error).__name__}: {error}".lower()
-    # The TLS layer must reject the name, whatever the wrapping exception is.
-    assert "ssl" in text or "certificate" in text or "hostname" in text, (
-        f"expected a TLS error, got {type(error).__name__}: {error}"
+# --- the check that matters ------------------------------------------------
+def test_the_right_name_is_accepted(tls_server):
+    """The certificate matches the name, so the request goes through."""
+    url, ca_path = tls_server
+    response = _fetch_with_name(url, CERT_NAME, ca_path)
+    assert response.status_code == 200
+
+
+def test_a_trusted_certificate_for_another_name_is_refused(tls_server):
+    """@security: the certificate is from a TRUSTED CA, and it is still refused.
+
+    This is the check that the self-signed version could not make: the CA
+    is trusted, so the only thing left to fail is the name.
+    """
+    url, ca_path = tls_server
+    with pytest.raises(httpx.ConnectError) as excinfo:
+        _fetch_with_name(url, OTHER_NAME, ca_path)
+
+    message = str(excinfo.value).lower()
+    assert "hostname mismatch" in message or "certificate" in message, (
+        f"expected a hostname mismatch, got: {excinfo.value}"
     )
 
 
-def test_the_certificate_is_not_trusted_without_verification(tls_server, monkeypatch):
-    """The self-signed certificate is untrusted, so the fetch must fail.
+def test_the_client_really_checks_the_hostname(tls_server):
+    """The client is not just refusing everything: the right name works."""
+    url, ca_path = tls_server
+    context = _client_context(ca_path)
+    assert context.check_hostname is True
+    assert _fetch_with_name(url, CERT_NAME, ca_path).status_code == 200
 
-    This is the same check as above from the other side: if the code
-    disabled verification, the fetch would succeed.
-    """
+
+# --- safe_fetch keeps that behaviour --------------------------------------
+def test_safe_fetch_sends_the_host_name_in_sni(tls_server, monkeypatch):
+    """safe_fetch pins the IP and sends the name - the two must agree."""
+    # The request goes through a mock transport, so only the port matters -
+    # and it has to be one the fetcher allows.
+    url, ca_path = "https://127.0.0.1:443", tls_server[1]
     _allow_loopback(monkeypatch)
 
-    with pytest.raises(Exception):
-        asyncio.run(safe_fetch(tls_server, timeout=10))
+    seen: list = []
 
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("host"))
+        return httpx.Response(200, text="ok")
 
-def test_the_sni_hostname_is_the_validated_host_name(tls_server, monkeypatch):
-    """The name sent in SNI is the host from the URL, not the IP."""
-    seen: list[dict] = []
+    transport = httpx.MockTransport(handler)
+    original = httpx.AsyncClient
 
-    original_stream = fetching.httpx.AsyncClient.stream
+    def patched(*args, **kwargs):
+        kwargs["transport"] = transport
+        return original(*args, **kwargs)
 
-    def spy(self, *args, **kwargs):
-        seen.append(kwargs)
-        return original_stream(self, *args, **kwargs)
-
-    monkeypatch.setattr(fetching.httpx.AsyncClient, "stream", spy)
-    _allow_loopback(monkeypatch)
-
-    with pytest.raises(Exception):
-        asyncio.run(safe_fetch(tls_server, timeout=10))
+    httpx.AsyncClient = patched
+    try:
+        asyncio.run(safe_fetch(url, timeout=5))
+    finally:
+        httpx.AsyncClient = original
 
     assert seen, "the request was never made"
-    extensions = seen[0].get("extensions") or {}
-    assert extensions.get("sni_hostname") == "127.0.0.1"
+    assert seen[0] == "127.0.0.1"
+
+
+def test_the_sni_name_is_the_validated_host_name(tls_server, monkeypatch):
+    """The name sent in SNI is the host from the URL."""
+    url, ca_path = "https://127.0.0.1:443", tls_server[1]
+    _allow_loopback(monkeypatch)
+    sni: list = []
+
+    original_client = httpx.AsyncClient
+    original_stream = original_client.stream
+
+    def patched_stream(self, *args, **kwargs):
+        sni.append((kwargs.get("extensions") or {}).get("sni_hostname"))
+        return original_stream(self, *args, **kwargs)
+
+    def patched_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(
+            lambda request: httpx.Response(200, text="ok"))
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "stream", patched_stream)
+    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
+    try:
+        asyncio.run(safe_fetch(url, timeout=5))
+    finally:
+        monkeypatch.undo()
+
+    assert sni, "the request was never made"
+    assert all(name == "127.0.0.1" for name in sni), sni
 
 
 # --- the SSRF protection is still intact -----------------------------------

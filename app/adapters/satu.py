@@ -44,43 +44,43 @@ FIXTURES_PATH = (
 CATALOG_URL_TEMPLATE = "https://satu.kz/kz/{category}"
 
 # The site's category slugs. The search query arrives in Russian, so the
-# common food categories are mapped to the slugs the site uses. A query that
-# is not in the map is used as the slug as it is - the site redirects to the
-# right page when it can.
+# common food categories are mapped to the slugs the site uses.
+#
+# The demo shows five food categories - @product cut the rest out after
+# the measurement showed that most of the catalog is not food (house and
+# garden, construction, tools). FOOD_SLUGS is the list of what the demo
+# may show; a query that maps to nothing else is not a food category and
+# is refused instead of quietly pulling a non-food section into the demo.
 CATEGORY_SLUGS: dict[str, str] = {
     "овощи": "Ovoschi-frukty-yagody-griby",
     "овощи фрукты": "Ovoschi-frukty-yagody-griby",
+    "овощи и фрукты": "Ovoschi-frukty-yagody-griby",
+    "овощи, фрукты, ягоды, грибы": "Ovoschi-frukty-yagody-griby",
     "фрукты": "Ovoschi-frukty-yagody-griby",
     "ягоды": "Ovoschi-frukty-yagody-griby",
-    "мясо": "Myaso-i-myasnaya-produktsiya",
-    "мясные продукты": "Myaso-i-myasnaya-produktsiya",
-    "птица": "Myaso-i-myasnaya-produktsiya",
     "молочные продукты": "Molochnye-produkty",
     "молоко": "Molochnye-produkty",
     "сыр": "Molochnye-produkty",
     "бакалея": "Bakaleya",
     "бакалейные": "Bakaleya",
     "крупы": "Bakaleya",
-    "мука": "Muka",
+    "мука": "Bakaleya",
     "сахар": "Bakaleya",
     "масло": "Bakaleya",
     "хлебобулочные": "Hlebobulochnye-konditerskie-izdeliya",
     "хлеб": "Hlebobulochnye-konditerskie-izdeliya",
+    "хлебобулочные и кондитерские изделия": "Hlebobulochnye-konditerskie-izdeliya",
     "кондитерские": "Hlebobulochnye-konditerskie-izdeliya",
     "напитки": "Napitki",
-    "рыба": "Ryba-svezhaya-ohlazhdennaya",
-    "морепродукты": "Ryba-svezhaya-ohlazhdennaya",
-    "замороженные": "Zamorozhennye-polufabrikaty",
-    "полуфабрикаты": "Zamorozhennye-polufabrikaty",
-    "детское питание": "Detskoe-pitanie",
-    "диетические": "Dieticheskie-produkty",
-    "безглютеновые": "Bezglyutenovye-produkty-pitaniya",
-    "сладости": "Sladosti",
-    "икра": "Ikra",
-    "батончики": "Batonchiki",
-    "веганские": "Veganskie-vegetarianskie-produkty",
-    "вегетарианские": "Veganskie-vegetarianskie-produkty",
-    "продукты питания": "Produkty-pitaniya-napitki",
+}
+
+# The five food categories the demo shows, with the slugs checked live.
+FOOD_SLUGS: dict[str, str] = {
+    "напитки": "Napitki",
+    "овощи и фрукты": "Ovoschi-frukty-yagody-griby",
+    "бакалея": "Bakaleya",
+    "молочные продукты": "Molochnye-produkty",
+    "хлебобулочные": "Hlebobulochnye-konditerskie-izdeliya",
 }
 
 # Paths the site's robots.txt forbids.
@@ -91,9 +91,14 @@ _LD_JSON_RE = re.compile(
     r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.DOTALL
 )
 _COMPANY_RE = re.compile(
-    r'"company":\{"id":(?P<id>\d+),"__typename":"Company",'
-    r'"name":"(?P<name>[^"]*)","slug":"[^"]*",'
-    r'"regionName":"(?P<region>[^"]*)"'
+    r'"company":\{\s*"id":\s*(?P<id>\d+),\s*"__typename":\s*"Company",'
+    r'\s*"name":\s*"(?P<name>[^"]*)",\s*"slug":\s*"[^"]*",'
+    r'\s*"regionName":\s*"(?P<region>[^"]*)"'
+)
+# The flag lives inside the company block, which has nested objects
+# (opinionStats). The block ends where the next one begins.
+_COMPANY_BLOCK_RE = re.compile(
+    r'"company":\{.*?(?="company":\{|\Z)', re.DOTALL
 )
 # The state links a product to its company through the chat URL, which
 # carries both ids. Every product in the listing has one, including the
@@ -123,6 +128,11 @@ class SatuAdapter(SourceAdapter):
     """Fixture-backed satu.kz catalog adapter."""
 
     name = "satu"
+    # The source identity is the same in both modes: the panel shows "satu"
+    # and the records carry "satu", whether the data comes from the
+    # fixtures or from the site.
+    source = "satu"
+    mode = "fixture"
 
     def __init__(self, fixtures_path: Path | None = None) -> None:
         self.fixtures_path = fixtures_path or FIXTURES_PATH
@@ -141,12 +151,19 @@ class SatuAdapter(SourceAdapter):
         return self._items
 
     def search(self, query: str, city: str | None = None, limit: int = 20) -> list[SupplierRecord]:
-        """Suppliers from the fixtures whose name or category matches."""
+        """Suppliers from the fixtures whose name or category matches.
+
+        The query is matched against the category and the product title as
+        well, so a search for a category ("овощи") finds the suppliers of
+        that category and a search for a product ("инжир") finds that one.
+        """
         needle = query.strip().lower()
         wanted_city = normalise_city(city)
         out: list[SupplierRecord] = []
         for item in self._load():
-            haystack = f"{item.get('name', '')} {item.get('category', '')}".lower()
+            haystack = " ".join(str(item.get(field, "")) for field in (
+                "name", "category", "category_ru", "product_title",
+            )).lower()
             if needle and needle not in haystack:
                 continue
             if wanted_city:
@@ -171,7 +188,7 @@ class SatuAdapter(SourceAdapter):
             city=normalise_city(item.get("city")),
             address=item.get("address"),
             website=item.get("website"),
-            source=self.name,
+            source=self.identity(),
             source_id=item.get("id"),
             price_from=price,
             price_currency=item.get("price_currency"),
@@ -202,6 +219,13 @@ class SatuAdapter(SourceAdapter):
         slug = raw.strip("/")
         # A Russian query is mapped to the slug the site uses.
         slug = CATEGORY_SLUGS.get(slug.lower(), slug)
+        # Only the five food categories of the demo are reachable. A query
+        # that is not one of them does not go to a non-food section of the
+        # catalog.
+        if slug not in set(FOOD_SLUGS.values()):
+            raise UnsafeURLError(
+                f"not a food category of the demo: {category!r}"
+            )
         url = CATALOG_URL_TEMPLATE.format(category=slug)
         return apply_crawl_rules(url, FORBIDDEN_PATH_MARKERS)
 
@@ -214,6 +238,8 @@ class SatuLiveAdapter(SatuAdapter):
     """
 
     name = "satu-live"
+    source = "satu"
+    mode = "live"
 
     def __init__(self, timeout: float = 15.0) -> None:
         super().__init__()
@@ -231,7 +257,35 @@ class SatuLiveAdapter(SatuAdapter):
         except UnsafeURLError:
             raise
         items = parse_catalog_html(html, city=city)
+        # The query is Russian and the category on the page is in Kazakh, so
+        # the Russian name travels with the record: the search matches
+        # against it in both the fixture and the live mode.
+        for item in items:
+            item.setdefault("category_ru", query.strip().lower() or None)
         return [self._to_record(item) for item in items[:limit]]
+
+    def _to_record(self, item: dict[str, Any]) -> SupplierRecord:
+        """A supplier row. The product is kept for the offers table.
+
+        The catalog category goes into `category` - that is the category the
+        page is, and it is what a search for "овощи" must match. The name of
+        the product is not a category and does not belong there.
+        """
+        price = item.get("price_from")
+        try:
+            price = float(price) if price is not None else None
+        except (TypeError, ValueError):
+            price = None
+        supplier_id = item.get("supplier_id") or f"satu:{item.get('id', '')}"
+        record = super()._to_record(item)
+        # The product title travels in the raw record: it is an offer of
+        # this supplier, not a property of the supplier.
+        record.raw = {
+            **(record.raw or {}),
+            "product_title": item.get("product_title"),
+            "offer_id": f"{supplier_id}:{item.get('id', '')}",
+        }
+        return record
 
 
 # --- HTML parsing ---------------------------------------------------------
@@ -301,16 +355,33 @@ def _brand_of(product: dict[str, Any]) -> str | None:
 
 
 def parse_companies(html: str) -> dict[str, dict[str, str]]:
-    """The companies from the embedded state, keyed by their id."""
+    """The companies from the embedded state, keyed by their id.
+
+    `in_top_segment` is the site's own flag: the company sells in the
+    section it is listed in. A company with the flag set is a seller of
+    something else that happens to have a listing here - a tool store
+    among the vegetables, a tarp maker among the dairy.
+    """
+    blocks: dict[str, str] = {}
+    for match in _COMPANY_BLOCK_RE.finditer(html):
+        block = match.group(0)
+        id_match = _COMPANY_RE.search(block)
+        if not id_match:
+            continue
+        blocks[id_match.group("id")] = block
+
     out: dict[str, dict[str, str]] = {}
     for match in _COMPANY_RE.finditer(html):
         name = _clean(match.group("name"))
         if not name:
             continue
+        block = blocks.get(match.group("id"), "")
+        flag = re.search(r'"inTopSegment":(true|false)', block)
         out[match.group("id")] = {
             "id": match.group("id"),
             "name": name,
             "city": normalise_city(match.group("region")) or "",
+            "in_top_segment": flag.group(1) if flag else "false",
         }
     return out
 
@@ -323,12 +394,17 @@ def parse_product_companies(html: str) -> dict[str, str]:
     return out
 
 
-def parse_catalog_html(html: str, city: str | None = None) -> list[dict[str, Any]]:
+def parse_catalog_html(html: str, city: str | None = None,
+                       category: str | None = None) -> list[dict[str, Any]]:
     """Supplier entries from a satu.kz category page.
 
     The listings give the product and the price; the embedded state gives
     the company and its region. The city filter is applied to that data, not
     through a URL parameter, because the site forbids query strings.
+
+    `category` is the category of the page, which is what a search matches
+    against. The name of the product is an offer of the supplier and goes
+    into `product_title`, not into the category.
 
     A product whose company cannot be found is skipped when a city is asked
     for: without a region there is nothing to match, and claiming a city we
@@ -338,14 +414,25 @@ def parse_catalog_html(html: str, city: str | None = None) -> list[dict[str, Any
     companies = parse_companies(html)
     product_company = parse_product_companies(html)
     items = parse_item_list(html)
+    page_category = category or page_category_of(html)
 
     out: list[dict[str, Any]] = []
     for item in items:
         product_id = item.get("id") or ""
         company_id = product_company.get(product_id)
         company = companies.get(company_id or "")
-        supplier_name = (company or {}).get("name") or item.get("brand")
+        # The name of the supplier is the name of the company. The brand of
+        # the listing is not a company: it is often a generic label like
+        # "Собственное производство" or a marketing slogan. A listing
+        # whose company cannot be found has no supplier behind it and is
+        # skipped - a made-up name is worse than a missing row.
+        supplier_name = (company or {}).get("name")
         supplier_city = (company or {}).get("city") or None
+        # The site marks a company that sells something else than the
+        # section it is listed in - a tool store among the vegetables. The
+        # demo is about food, so such a listing is not shown.
+        if (company or {}).get("in_top_segment") == "true":
+            continue
         if wanted_city:
             if not supplier_city:
                 continue
@@ -355,8 +442,10 @@ def parse_catalog_html(html: str, city: str | None = None) -> list[dict[str, Any
             continue
         out.append({
             "id": product_id,
+            "supplier_id": f"satu:{product_id}",
             "name": supplier_name,
-            "category": item.get("name"),
+            "category": page_category,
+            "product_title": item.get("name"),
             "city": supplier_city,
             "website": item.get("url"),
             "price_from": item.get("price"),
@@ -365,6 +454,22 @@ def parse_catalog_html(html: str, city: str | None = None) -> list[dict[str, Any
             "source": "satu",
         })
     return out
+
+
+def page_category_of(html: str) -> str | None:
+    """The category the page is, from its own JSON-LD."""
+    for block in _LD_JSON_RE.findall(html):
+        try:
+            data = json.loads(block.strip())
+        except (ValueError, json.JSONDecodeError):
+            continue
+        entries = data if isinstance(data, list) else [data]
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("@type") == "ItemList":
+                name = entry.get("name")
+                if isinstance(name, str) and name.strip():
+                    return name.strip()
+    return None
 
 
 __all__ = [

@@ -811,7 +811,13 @@ def test_key_in_mock_mode_does_not_enable_live_adapter(monkeypatch):
 
 
 def test_mode_live_with_key_registers_live_adapter(monkeypatch):
-    """On the server MODE=live and the live adapter is registered."""
+    """On the server MODE=live and the live adapter is registered.
+
+    The source keeps its name in both modes - the panel says "2gis" either
+    way - and the mode says where the data comes from. The live and the
+    fixture variant are the same source, so the panel must not show it
+    twice.
+    """
     from fastapi.testclient import TestClient
     from app.main import app
 
@@ -819,8 +825,15 @@ def test_mode_live_with_key_registers_live_adapter(monkeypatch):
     monkeypatch.setenv("MODE", "live")
 
     with TestClient(app) as client:
-        names = [s["name"] for s in client.get("/api/sources").json()["sources"]]
-        assert "2gis-live" in names
+        sources = client.get("/api/sources").json()["sources"]
+
+    names = [s["name"] for s in sources]
+    assert "2gis" in names
+    assert "2gis-live" not in names
+    # The source appears once, and it says it is live.
+    assert names.count("2gis") == 1
+    twogis = next(s for s in sources if s["name"] == "2gis")
+    assert twogis["mode"] == "live"
 
 # --- watermark, CSP, .env --------------------------------------------------
 def test_watermark_is_present_in_health_and_headers():
