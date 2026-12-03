@@ -64,8 +64,25 @@ def test_every_factor_is_always_present():
     fields = build_product_fields({"supplier_id": "s1", "name": "Ферма"})
     keys = [f["key"] for f in fields["score_factors"]]
     assert keys == [
-        "contacts", "price", "min_quantity", "certificates", "delivery", "region",
+        "contacts", "price", "min_quantity", "delivery", "region",
     ]
+
+
+def test_the_certificates_are_not_a_factor():
+    """No source publishes them, so a factor would only cost everybody
+    the same fifteen points and make the top score look like a bug."""
+    fields = build_product_fields({"supplier_id": "s1", "name": "Ферма"})
+    keys = [f["key"] for f in fields["score_factors"]]
+    assert "certificates" not in keys
+    # The field itself stays: the card says "не указано".
+    assert fields["certificates"] == []
+
+
+def test_the_maximum_score_is_still_hundred():
+    from app.fields import MAX_SCORE, SCORE_FACTORS
+
+    assert MAX_SCORE == 100
+    assert sum(f["max"] for f in SCORE_FACTORS) == 100
 
 
 def test_the_score_never_exceeds_hundred_even_with_broken_input():

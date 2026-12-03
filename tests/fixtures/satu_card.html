@@ -1,0 +1,27 @@
+# Copyright (c) 2026 Daniil Apukhtin. Provided for evaluation purposes only. All rights reserved. See LICENSE.
+"""The card of a supplier on satu.kz, cut from the live page.
+
+The card shows the telephone only after a click, but the structured data
+of the page names it. This is that part of the page, taken as it was on
+the site, so the test does not depend on the site being up.
+"""
+
+CARD = """
+<html><head>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Organization","name":"ТОО Ламкор",
+ "description":"\\u0411\\u0430\\u0437\\u0430 \\u0448\\u0430\\u0442\\u044b\\u0430\\u043a\\u0430\\u043b\\u044b\\u043e\\u0432\\u0430\\u043d\\u044b\\u0435 \\u043f\\u0440\\u043e\\u0434\\u0443\\u043a\\u0442\\u044b",
+ "telephone":"+7 (707) 114-09-85","email":"29.09.76@inbox.ru",
+ "address":{"@type":"PostalAddress","streetAddress":"\\u0443\\u043b. \\u042e. \\u0420\\u0430\\u0442\\u0443\\u0448\\u043d\\u043e\\u0433\\u043e, 88\\u0410",
+ "addressLocality":"\\u0410\\u043b\\u043c\\u0430\\u0442\\u044b","addressCountry":"\\u049a\\u0430\\u0437\\u0430\\u0445\\u0441\\u0442\\u0430\\u043d"},
+ "url":"https://satu.kz/kz/c344982-too-lamkor.html"}
+</script>
+</head><body>
+<a href="/kz/c344982-too-lamkor.html" data-qaid="company_link">
+  <span data-qaid="company_name">\\u0422\\u041e\\u041e \\u041b\\u0430\\u043c\\u043a\\u043e\\u0440</span>
+</a>
+<div class="ek-body__section">
+  <a href="/kz/p120170200-muka-pshenichnaya-hlebopekarnaya.html">\\u041d\\u0430\\u043d \\u043f\\u0456\\u0441\\u0456\\u0440\\u0435\\u0442\\u0456\\u043d \\u0431\\u0438\\u0434\\u0430 \\u0443\\u043d\\u0430</a>
+</div>
+</body></html>
+"""

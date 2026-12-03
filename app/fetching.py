@@ -20,7 +20,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 from typing import Iterable
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -144,7 +144,16 @@ async def safe_fetch(url: str, timeout: float = 10.0, max_bytes: int = MAX_CONTE
                     location = response.headers.get("location")
                     if not location:
                         raise UnsafeURLError("redirect without location header")
-                    current = validate_url(str(response.url.join(location)))
+                    # The redirect is joined against the URL with the
+                    # HOSTNAME, not against response.url - that one holds the
+                    # pinned IP, and joining a relative location to it would
+                    # turn the hostname into an IP literal. The next request
+                    # would then send that IP in SNI and the certificate
+                    # check would fail against the wrong name.
+                    base = f"{scheme}://{host_header}"
+                    if port:
+                        base = f"{base}:{port}"
+                    current = validate_url(str(urljoin(base, location)))
                     continue
 
                 response.raise_for_status()

@@ -66,6 +66,31 @@ class SourceAdapter(ABC):
 
     name: str = "adapter"
 
+    # The identity of the source behind the adapter. It does NOT change with
+    # the mode: the live adapter and the fixture adapter of one provider
+    # are the same source. The name is what the panel shows and what the
+    # records carry, so a source must not read "satu-live" in one mode and
+    # "satu" in the other.
+    source: str = ""
+
+    # fixture | live - where the data comes from right now.
+    mode: str = "fixture"
+
+    # Why the adapter cannot serve the requested region, if it cannot.
+    # The codes are stable so the front end can show an honest text; the
+    # human wording belongs to the interface, not to the back end.
+    #
+    #   no_regional_coverage - the source works, but it has no data for the
+    #                         region this demo searches in. That is not a
+    #                         technical failure and must not look like one.
+    reason: str | None = None
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        # A subclass that does not name its source inherits the parent's.
+        if not cls.__dict__.get("source"):
+            cls.source = cls.source or ""
+
     @abstractmethod
     def search(self, query: str, city: str | None = None, limit: int = 20) -> list[SupplierRecord]:
         """Return supplier records for a query. Must not raise on empty results."""
@@ -78,6 +103,10 @@ class SourceAdapter(ABC):
         """Extra data for one supplier (offers, contacts). Optional."""
         return None
 
+    def identity(self) -> str:
+        """The source identity, without the mode suffix."""
+        return self.source or self.name
+
 
 class AdapterRegistry:
     """Registry of available adapters, keyed by name."""
@@ -86,10 +115,40 @@ class AdapterRegistry:
         self._adapters: dict[str, SourceAdapter] = {}
 
     def register(self, adapter: SourceAdapter) -> None:
+        """Register an adapter under its name.
+
+        One adapter per source identity: the live and the fixture variant of
+        one provider are the same source, so the second one replaces the
+        first. Without this the panel would show the same source twice -
+        once in the fixture mode and once in the live mode.
+        """
         self._adapters[adapter.name] = adapter
+
+    def register_source(self, adapter: SourceAdapter) -> None:
+        """Register an adapter, replacing the one of the same source."""
+        for name, existing in list(self._adapters.items()):
+            if existing.identity() == adapter.identity() and name != adapter.name:
+                del self._adapters[name]
+        self.register(adapter)
 
     def get(self, name: str) -> SourceAdapter | None:
         return self._adapters.get(name)
+
+    def get_by_identity(self, identity: str) -> SourceAdapter | None:
+        """The adapter for a source identity, whatever the mode.
+
+        The panel and the client use the identity - "satu" - while the
+        registry is keyed by the adapter name, which carries the mode:
+        "satu-live". Both must work, and the identity is the one that
+        belongs in the URL and in the cached data.
+        """
+        adapter = self._adapters.get(identity)
+        if adapter is not None:
+            return adapter
+        for candidate in self.all():
+            if candidate.identity() == identity:
+                return candidate
+        return None
 
     def names(self) -> list[str]:
         return sorted(self._adapters)

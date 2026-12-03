@@ -40,6 +40,8 @@ class TwoGisAdapter(SourceAdapter):
     """
 
     name = "2gis"
+    source = "2gis"
+    mode = "fixture"
 
     def __init__(self, fixtures_path: Path | None = None) -> None:
         self.fixtures_path = Path(fixtures_path or FIXTURES_PATH)
@@ -131,6 +133,8 @@ class TwoGisLiveAdapter(TwoGisAdapter):
     """
 
     name = "2gis-live"
+    source = "2gis"
+    mode = "live"
 
     def __init__(self, api_key: str, base_url: str = "https://catalog.api.2gis.com/3.0",
                  timeout: float = 10.0, max_retries: int = 2) -> None:

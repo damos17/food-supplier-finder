@@ -12,6 +12,7 @@ Security decisions implemented here:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -31,7 +33,11 @@ from .adapters.satu import SatuAdapter, SatuLiveAdapter
 from .adapters.satom import SatomAdapter, SatomLiveAdapter
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
 from .budget import BudgetManager
-from .enrichment import enrich_from_site, read_facts_from_site
+from .adapters.satu import FORBIDDEN_PATH_MARKERS as SATU_FORBIDDEN_PATH_MARKERS
+from .enrichment import (
+    FORBIDDEN_PATH_MARKERS as ENRICHMENT_FORBIDDEN_PATH_MARKERS,
+    read_supplier_site,
+)
 from .geo import list_cities, resolve_city
 from .llm import MockLLMProvider, build_provider, build_summarizer_prompt
 from .llm_fallback import FallbackLLMProvider, LLMUnavailable, build_provider_chain
@@ -55,6 +61,23 @@ VERSION = "0.2.0"
 BUILD_WATERMARK = "9c4f2a17b8e35d06"
 
 log = logging.getLogger(__name__)
+
+# How many supplier sites are fetched at the same time. Three keeps the
+# answer quick without hammering somebody else's server.
+ENRICH_CONCURRENCY = 3
+
+
+def robots_markers_for(site_url: str) -> tuple[str, ...]:
+    """The crawl rules of the site the page comes from.
+
+    A card of satu.kz goes by the rules of satu.kz: its robots.txt
+    forbids a query string, and the address of the card comes from the
+    page, so it has to be checked before it is fetched.
+    """
+    host = (urlparse(site_url).hostname or "").lower()
+    if host == "satu.kz" or host.endswith(".satu.kz"):
+        return SATU_FORBIDDEN_PATH_MARKERS
+    return ENRICHMENT_FORBIDDEN_PATH_MARKERS
 
 # Logging is configured BEFORE masking is installed: the handler filter pass
 # needs the handlers to exist.
@@ -163,26 +186,27 @@ async def lifespan(app: FastAPI):
     # be rejected and would burn attempts for nothing.
     mode = os.getenv("MODE", "mock").strip().lower()
     if mode == "live" and key:
-        registry.register(TwoGisLiveAdapter(
+        registry.register_source(TwoGisLiveAdapter(
             api_key=key,
             base_url=os.getenv("TWOGIS_BASE_URL", "https://catalog.api.2gis.com/3.0"),
         ))
-    elif key and mode != "live":
-        log.info("TWOGIS_API_KEY is set but MODE=%s: staying on fixtures", mode)
-    registry.register(TwoGisAdapter())
+    else:
+        if key and mode != "live":
+            log.info("TWOGIS_API_KEY is set but MODE=%s: staying on fixtures", mode)
+        registry.register_source(TwoGisAdapter())
 
     if os.getenv("SATOM_MODE", "fixture").lower() == "live":
-        registry.register(SatomLiveAdapter())
+        registry.register_source(SatomLiveAdapter())
     else:
-        registry.register(SatomAdapter())
+        registry.register_source(SatomAdapter())
 
     # satu.kz is the source that actually covers Kazakhstan: satom only
     # mirrors Russian cities. Both can be registered - the panel shows every
     # source and the search merges the results.
     if os.getenv("SATU_MODE", "fixture").lower() == "live":
-        registry.register(SatuLiveAdapter())
+        registry.register_source(SatuLiveAdapter())
     else:
-        registry.register(SatuAdapter())
+        registry.register_source(SatuAdapter())
 
     app.state.store = store
     app.state.budget = budget
@@ -192,7 +216,11 @@ async def lifespan(app: FastAPI):
         cache_ttl=int(os.getenv("CACHE_TTL_SECONDS", "3600")),
     )
     app.state.llm = build_provider_chain()
-    log.info("started: mode=%s sources=%s", os.getenv("MODE", "mock"), registry.names())
+    log.info(
+        "started: mode=%s sources=%s",
+        os.getenv("MODE", "mock"),
+        [(adapter.identity(), adapter.mode) for adapter in registry.all()],
+    )
     yield
     store.cache_purge_expired()
 
@@ -274,10 +302,26 @@ def health() -> dict[str, Any]:
 
 @app.get("/api/sources")
 def sources() -> dict[str, Any]:
+    """The source panel.
+
+    `name` is the identity of the source and does not change with the mode:
+    the same source reads "satu" whether the data comes from the fixtures or
+    from the site. `mode` says where the data comes from right now.
+
+    `reason` says why a source cannot serve this region, when it cannot.
+    The code is stable so the front end can show an honest text: a source
+    that simply has no data for Kazakhstan is not a technical failure, and
+    the panel must not make it look like one.
+    """
     registry: AdapterRegistry = app.state.registry
     return {
         "sources": [
-            {"name": adapter.name, "available": adapter.available()}
+            {
+                "name": adapter.identity(),
+                "available": adapter.available(),
+                "reason": adapter.reason,
+                "mode": adapter.mode,
+            }
             for adapter in registry.all()
         ]
     }
@@ -453,36 +497,54 @@ async def enrich(request: Request) -> dict[str, Any]:
         """Reserve one LLM call. Every provider attempt takes its own."""
         return budget.reserve_llm(ip, token).allowed
 
-    for supplier_id in ids:
-        if not isinstance(supplier_id, str):
-            raise HTTPException(status_code=422, detail="supplier_ids must be strings")
+    # The sites are fetched a few at a time. One supplier at a time took
+    # half a minute for a category; three at a time keeps the answer
+    # quick and still does not push hard on anybody else's server.
+    semaphore = asyncio.Semaphore(ENRICH_CONCURRENCY)
+    # The cards of the companies are kept for the length of the call:
+    # several suppliers of one company share a card, and the company is
+    # asked once.
+    cards: dict[str, tuple[str, str]] = {}
+
+    async def enrich_one(supplier_id: str) -> dict[str, Any]:
         supplier = store.get_supplier(supplier_id)
         if supplier is None:
-            continue
+            return {"supplier_id": supplier_id, "contacts": [],
+                    "reason": "Поставщик не найден"}
         site = supplier.get("website")
         if not site:
-            enriched.append({"supplier_id": supplier_id, "contacts": [],
-                             "reason": "Сайт поставщика не указан"})
-            continue
-        contacts = await enrich_from_site(
-            site, provider, supplier.get("name") or supplier_id, slot=take_llm_slot,
-        )
+            return {"supplier_id": supplier_id, "contacts": [],
+                    "reason": "Сайт поставщика не указан"}
+        async with semaphore:
+            # One request to the supplier's site: the contacts and the
+            # product facts come from the same page, so it is downloaded
+            # once.
+            contacts, facts, _html = await read_supplier_site(
+                site, provider, supplier.get("name") or supplier_id,
+                slot=take_llm_slot, cards=cards,
+                markers=robots_markers_for(site),
+            )
         for contact in contacts:
             store.upsert_contact({
                 "contact_id": f"{supplier_id}:{contact.kind}:{contact.value}",
                 "supplier_id": supplier_id,
                 **contact.to_row(),
             })
-        # The product facts come from the same page, so they are read in the
-        # same pass: no second request to the supplier's site.
-        facts = await read_facts_from_site(site)
         for fact in facts:
             store.upsert_fact(fact.to_row(supplier_id))
-        enriched.append({
+        return {
             "supplier_id": supplier_id,
             "contacts": [c.to_row() for c in contacts],
             "facts": [f.to_row(supplier_id) for f in facts],
-        })
+        }
+
+    wanted: list[str] = []
+    for supplier_id in ids:
+        if not isinstance(supplier_id, str):
+            raise HTTPException(status_code=422, detail="supplier_ids must be strings")
+        wanted.append(supplier_id)
+
+    enriched = list(await asyncio.gather(*(enrich_one(sid) for sid in wanted)))
 
     return {"enriched": enriched}
 

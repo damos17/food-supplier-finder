@@ -32,6 +32,13 @@ class SatomAdapter(SourceAdapter):
     """Fixture-backed satom catalog adapter."""
 
     name = "satom"
+    source = "satom"
+    mode = "fixture"
+    # satom mirrors Russian cities only: there is no almaty.satom.ru or
+    # astana.satom.ru, and the site is behind a proof-of-work a server-side
+    # client cannot pass. The source works, it just has no data for the
+    # region this demo searches in - which is not the same as being broken.
+    reason = "no_regional_coverage"
 
     def __init__(self, fixtures_path: Path | None = None) -> None:
         self.fixtures_path = Path(fixtures_path or FIXTURES_PATH)
@@ -130,6 +137,8 @@ class SatomLiveAdapter(SatomAdapter):
     """
 
     name = "satom-live"
+    source = "satom"
+    mode = "live"
 
     def __init__(self, timeout: float = 10.0) -> None:
         super().__init__()

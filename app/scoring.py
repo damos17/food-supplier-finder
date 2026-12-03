@@ -24,17 +24,15 @@ from .fields import (
 
 # How much each factor is worth when the data is there. The maxima live in
 # fields.SCORE_FACTORS; these are the points for "the data is present".
+# The certificates are not a factor: no source publishes them, so the
+# factor would only take fifteen points off the top score for everybody.
 FACTOR_POINTS = {
-    "contacts": 25,      # a phone or another contact from the source
-    "price": 20,         # a price is known
-    "min_quantity": 15,  # the minimum order is stated
-    "certificates": 15,  # at least one certificate
-    "delivery": 10,      # delivery terms are stated
-    "region": 15,        # the service region is stated
+    "contacts": 30,      # a phone or another contact from the source
+    "price": 24,         # a price is known
+    "min_quantity": 18,  # the minimum order is stated
+    "delivery": 12,      # delivery terms are stated
+    "region": 16,        # the service region is stated
 }
-
-# A certificate is worth its points only if there is one.
-CERTIFICATE_POINTS = 15
 
 
 def _has_contact(supplier: dict[str, Any]) -> bool:
@@ -61,7 +59,6 @@ def score_supplier(
         "contacts": FACTOR_POINTS["contacts"] if _has_contact(supplier) else 0,
         "price": FACTOR_POINTS["price"] if _has_price(supplier) else 0,
         "min_quantity": FACTOR_POINTS["min_quantity"] if "min_quantity" in kinds else 0,
-        "certificates": FACTOR_POINTS["certificates"] if "certificate" in kinds else 0,
         "delivery": FACTOR_POINTS["delivery"] if "delivery" in kinds else 0,
         "region": FACTOR_POINTS["region"] if "service_region" in kinds else 0,
     }
@@ -159,6 +156,6 @@ def build_why_contact_prompt(suppliers: list[dict[str, Any]]) -> str:
 
 
 __all__ = [
-    "FACTOR_POINTS", "CERTIFICATE_POINTS",
+    "FACTOR_POINTS",
     "score_supplier", "build_product_fields", "build_why_contact_prompt",
 ]

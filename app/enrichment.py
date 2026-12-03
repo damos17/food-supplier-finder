@@ -22,8 +22,10 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
+from urllib.parse import urlparse
 
+from .htmltext import html_to_text, json_ld
 from .facts import Fact, extract_facts
 from .fetching import UnsafeURLError, apply_crawl_rules, safe_fetch
 
@@ -38,6 +40,18 @@ _PHONE_RE = re.compile(
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _WHATSAPP_RE = re.compile(r"(?:https?://)?(?:wa\.me|whatsapp\.com)/[^\s\"'<>]+", re.IGNORECASE)
 _SITE_RE = re.compile(r"https?://[^\s\"'<>]+")
+# The addresses in the markup: href and src of the links. A link lives in
+# an attribute, so the tags cannot simply be stripped before it is read.
+_LINK_RE = re.compile(
+    r"""(?:href|src)\s*=\s*["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+# The relative links of the page: the supplier's own card on the
+# marketplace is written as "/kz/c123-supplier.html".
+_RELATIVE_LINK_RE = re.compile(
+    r"""(?:href|src)\s*=\s*["'](/[^"']*)["']""",
+    re.IGNORECASE,
+)
 
 # Obvious false positives on phone-like digit runs.
 _PHONE_NOISE = re.compile(r"^\d{1,3}$")
@@ -65,38 +79,214 @@ class Contact:
         }
 
 
+# How many contacts of one kind a page may give. A page has a few real
+# contacts; a thousand links to fonts and pictures are not contacts.
+MAX_CONTACTS_PER_KIND = 5
+
+
+def _absolute(url: str, source_url: str) -> str:
+    """The address as it is, with the host of the page for a relative one.
+
+    A link on the page is often relative - "/kz/c123-supplier.html". It is
+    the supplier's own card and has to be recognised as such.
+    """
+    url = url.strip()
+    if url.startswith(("http://", "https://")):
+        return url
+    if url.startswith("//"):
+        return f"https:{url}"
+    if url.startswith("/"):
+        # The origin of the page, not its path: the link is absolute from
+        # the root of the site.
+        parsed = urlparse(source_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        return f"{origin}{url}"
+    return url
+
+
+def _json_ld_contacts(entry: dict) -> list[tuple[str, str]]:
+    """The contacts the structured data of the page names."""
+    out: list[tuple[str, str]] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ("telephone", "email", "faxNumber"):
+                    if isinstance(item, str) and item.strip():
+                        kind = "email" if key == "email" else "phone"
+                        out.append((kind, item.strip()))
+                elif key == "url" and isinstance(item, str):
+                    out.append(("website", item.strip()))
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(entry)
+    return out
+
+
+def _supplier_card(html: str, source_url: str) -> str | None:
+    """The card of the company the page belongs to, if there is one.
+
+    On a marketplace the product page and the company card are different
+    pages, and the contacts are on the card.
+    """
+    for match in _RELATIVE_LINK_RE.findall(html):
+        if not re.match(r"^/kz/c\d+", match):
+            continue
+        absolute = _absolute(match, source_url)
+        if _host_of(absolute) == _host_of(source_url):
+            return absolute
+    return None
+
+
+def _host_of(url: str) -> str:
+    """The host of a URL, lowercased and without the port."""
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+    return host.lower()
+
+
+def _allowed_hosts(source_url: str) -> set[str]:
+    """The hosts a website contact may point to.
+
+    A website contact has to be the supplier's own site - the page the
+    contact was read from. A link to a font, a picture or a third-party
+    service is not the supplier's website, and the drawer would show a
+    list of them.
+    """
+    host = _host_of(source_url)
+    if not host:
+        return set()
+    # A page of a marketplace may name the supplier by its own page there,
+    # so the marketplace itself is allowed as well.
+    hosts = {host}
+    if host.startswith("www."):
+        hosts.add(host[4:])
+    else:
+        hosts.add(f"www.{host}")
+    return hosts
+
+
+# The marketplaces where a supplier has a card of their own. On these the
+# card is the only page that belongs to the supplier.
+_MARKETPLACE_HOSTS = {
+    "satu.kz",
+    "prom.ua",
+    "prom.kz",
+    "satom.ru",
+}
+
+
+def _is_supplier_page(url: str, allowed: set[str], marketplace_hosts: set[str]) -> bool:
+    """Whether the URL may be a website contact.
+
+    On the supplier's own site any path is fine - the contact page is
+    the one thing a supplier publishes on purpose. On a marketplace only
+    the product page counts: it is the supplier's own card, and the other
+    pages of the marketplace are not the supplier's.
+    """
+    host = _host_of(url)
+    if host not in allowed:
+        return False
+    if host not in marketplace_hosts:
+        return True
+    path = urlparse(url).path
+    # The product page and the company card are the supplier's own pages.
+    # The rest of the marketplace is not: the static files, the category
+    # pages, the scripts.
+    return (
+        bool(re.match(r"^/p\d+", path))
+        or bool(re.match(r"^/c\d+", path))
+        or bool(re.match(r"^/kz/(p|c)\d+", path))
+    )
+
+
 def extract_contacts(html: str, source_url: str) -> list[Contact]:
-    """Extract candidate contacts from page text.
+    """Extract candidate contacts from the text of the page.
 
     Regex only - this is the cheap pass. Verification is a separate step.
+
+    The script and style blocks go first. Their content is code, and a
+    regex over it finds what is not a contact: the JSON-LD of the page, the
+    state it carries, the fonts and the pictures it loads.
     """
+    text = html_to_text(html)
+    # A link lives in an attribute, not in the text: stripping the tags
+    # takes the address with it. The links are read from the markup, and
+    # everything else from the text a reader sees.
+    links = " ".join(_LINK_RE.findall(html))
+    # A relative link is the supplier's own card on the marketplace.
+    relative = " ".join(_RELATIVE_LINK_RE.findall(html))
     contacts: list[Contact] = []
     seen: set[tuple[str, str]] = set()
+    per_kind: dict[str, int] = {}
+    allowed_hosts = _allowed_hosts(source_url)
 
     def add(kind: str, value: str) -> None:
         value = value.strip().rstrip(".,;)")
         if not value or len(value) > 200:
             return
+        if per_kind.get(kind, 0) >= MAX_CONTACTS_PER_KIND:
+            return
         key = (kind, value.lower())
         if key in seen:
             return
         seen.add(key)
+        per_kind[kind] = per_kind.get(kind, 0) + 1
         contacts.append(Contact(kind=kind, value=value, source_url=source_url))
 
-    for match in _EMAIL_RE.findall(html):
+    # The structured data of the page names the contacts outright. On the
+    # card of a supplier that is where the telephone and the email are:
+    # the page shows them only after a click.
+    for entry in json_ld(html):
+        for kind, value in _json_ld_contacts(entry):
+            if kind == "website":
+                # The structured data may name any address. A website
+                # contact is the supplier's own site, by the same rule as
+                # the links on the page.
+                value = _absolute(value, source_url)
+                host = _host_of(value)
+                if host not in allowed_hosts:
+                    continue
+                marketplace = {
+                    h for h in allowed_hosts
+                    if h.removeprefix("www.") in _MARKETPLACE_HOSTS
+                }
+                if not _is_supplier_page(value, allowed_hosts, marketplace):
+                    continue
+            add(kind, value)
+
+    for match in _EMAIL_RE.findall(text):
         add("email", match)
 
-    for match in _PHONE_RE.findall(html):
+    for match in _PHONE_RE.findall(text):
         digits = re.sub(r"\D", "", match)
         if len(digits) < 10 or _PHONE_NOISE.match(match.strip()):
             continue
         add("phone", match)
 
-    for match in _WHATSAPP_RE.findall(html):
+    for match in _WHATSAPP_RE.findall(links):
         add("whatsapp", match if match.startswith("http") else f"https://{match}")
 
-    for match in _SITE_RE.findall(html):
+    for match in _SITE_RE.findall(links) + relative.split():
         if "wa.me" in match or "whatsapp.com" in match:
+            continue
+        match = _absolute(match, source_url)
+        # A website contact is the supplier's own site or its own card on
+        # the marketplace the page came from.
+        host = _host_of(match)
+        if host not in allowed_hosts:
+            continue
+        marketplace = {
+            h for h in allowed_hosts
+            if h.removeprefix("www.") in _MARKETPLACE_HOSTS
+        }
+        if not _is_supplier_page(match, allowed_hosts, marketplace):
             continue
         add("website", match)
 
@@ -177,41 +367,83 @@ async def enrich_from_site(site_url: str, provider, supplier_name: str,
 
     `slot` reserves one LLM call for the verification step.
     """
+    contacts, _facts, _html = await read_supplier_site(
+        site_url, provider, supplier_name, timeout=timeout, slot=slot,
+    )
+    return contacts
+
+
+async def read_supplier_site(
+    site_url: str,
+    provider,
+    supplier_name: str = "",
+    timeout: float = 10.0,
+    slot: Callable[[], bool] | None = None,
+    cards: dict[str, tuple[str, str]] | None = None,
+    markers: Iterable[str] = FORBIDDEN_PATH_MARKERS,
+) -> tuple[list[Contact], list[Fact], str]:
+    """Fetch a supplier's site once and read both the contacts and the facts.
+
+    The page is downloaded once: the contacts and the product facts come from
+    the same text, and asking twice would double the load on somebody else's
+    server for nothing.
+
+    Returns (contacts, facts, page text). The contacts are empty when the
+    URL is blocked or the fetch fails - enrichment is best-effort and never
+    breaks the search.
+    """
+    if cards is None:
+        cards = {}
+    # The rules of the source the page comes from. A card of satu.kz goes
+    # by the rules of satu.kz.
+    markers = tuple(markers)
+
     try:
         url = apply_crawl_rules(site_url, FORBIDDEN_PATH_MARKERS)
     except UnsafeURLError as exc:
-        log.info("skip enrichment for %s: %s", supplier_name, exc)
-        return []
+        log.info("skip enrichment for %s: %s", supplier_name or site_url, exc)
+        return [], [], ""
 
     try:
         html, final_url = await safe_fetch(url, timeout=timeout)
     except Exception as exc:  # noqa: BLE001 - enrichment is optional
-        log.info("enrichment fetch failed for %s: %s", supplier_name, exc)
-        return []
+        log.info("enrichment fetch failed for %s: %s", supplier_name or site_url, exc)
+        return [], [], ""
 
-    contacts = extract_contacts(html, final_url)
-    return await verify_contacts(contacts, provider, supplier_name, slot=slot)
+    # The facts come from the same text, so they cost nothing extra.
+    facts = extract_facts(html, final_url)
 
+    candidates = extract_contacts(html, final_url)
 
-async def read_facts_from_site(site_url: str,
-                               timeout: float = 10.0) -> list[Fact]:
-    """Read the product facts from a supplier's own site.
+    # A marketplace shows the contacts of the supplier on the card of the
+    # company, not on the page of the product. The card is the supplier's
+    # own page, so it is followed - one extra request for the supplier,
+    # and the contacts come from the source itself.
+    #
+    # Several suppliers of one company share the card, so the cards are
+    # kept for the length of the call: the company is asked once.
+    card = _supplier_card(html, final_url)
+    if card and card != final_url:
+        # The address of the card comes from the page, so it goes through
+        # the crawl rules of the source before it is fetched: a query
+        # string or a forbidden path must not reach the site.
+        try:
+            card = apply_crawl_rules(card, markers)
+        except UnsafeURLError as exc:
+            log.info("skip the card of %s: %s", supplier_name or site_url, exc)
+            card = None
+    if card:
+        if card in cards:
+            card_html, card_url = cards[card]
+        else:
+            try:
+                card_html, card_url = await safe_fetch(card, timeout=timeout)
+                cards[card] = (card_html, card_url)
+            except Exception as exc:  # noqa: BLE001 - enrichment is optional
+                log.info("card fetch failed for %s: %s", supplier_name or site_url, exc)
+                card_html, card_url = "", ""
+        if card_html:
+            candidates.extend(extract_contacts(card_html, card_url))
 
-    The same crawl rules apply as for the contacts: only clean catalogue URLs
-    are fetched, and a blocked or failing URL yields no facts rather than an
-    error. A fact without a source is never returned, so an empty list means
-    "the site did not state it".
-    """
-    try:
-        url = apply_crawl_rules(site_url, FORBIDDEN_PATH_MARKERS)
-    except UnsafeURLError as exc:
-        log.info("skip facts for %s: %s", site_url, exc)
-        return []
-
-    try:
-        html, final_url = await safe_fetch(url, timeout=timeout)
-    except Exception as exc:  # noqa: BLE001 - facts are optional
-        log.info("facts fetch failed for %s: %s", site_url, exc)
-        return []
-
-    return extract_facts(html, final_url)
+    contacts = await verify_contacts(candidates, provider, supplier_name, slot=slot)
+    return contacts, facts, html

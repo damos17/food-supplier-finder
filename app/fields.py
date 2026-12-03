@@ -28,13 +28,16 @@ from __future__ import annotations
 from typing import Any
 
 # The points each factor can contribute. The sum is the maximum score.
+# Neither 2GIS nor satu.kz publishes certificates, so a factor for them
+# would give every supplier the same fifteen points less and make the top
+# score look like a bug. The fifteen points went to the factors that do
+# have data, in proportion to what they were worth.
 SCORE_FACTORS: list[dict[str, Any]] = [
-    {"key": "contacts",     "label": "Контакты с источником", "max": 25},
-    {"key": "price",        "label": "Цена",                  "max": 20},
-    {"key": "min_quantity", "label": "Мин. объём заказа",     "max": 15},
-    {"key": "certificates", "label": "Сертификаты",           "max": 15},
-    {"key": "delivery",     "label": "Условия доставки",      "max": 10},
-    {"key": "region",       "label": "Работает в регионе",    "max": 15},
+    {"key": "contacts",     "label": "Контакты с источником", "max": 30},
+    {"key": "price",        "label": "Цена",                  "max": 24},
+    {"key": "min_quantity", "label": "Мин. объём заказа",     "max": 18},
+    {"key": "delivery",     "label": "Условия доставки",      "max": 12},
+    {"key": "region",       "label": "Работает в регионе",    "max": 16},
 ]
 
 MAX_SCORE = sum(f["max"] for f in SCORE_FACTORS)  # 100
