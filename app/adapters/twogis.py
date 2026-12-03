@@ -31,6 +31,16 @@ ALLOWED_FIELDS = [
 
 PAID_FIELDS = {"contact_groups", "items.contact_groups"}
 
+# The demo key accepts page_size from 1 to 10 and answers 400
+# ("Length of parameter 'page_size' should be from 1 to 10") for anything
+# larger, so the request asks for ten at a time and pages through them.
+MAX_PAGE_SIZE = 10
+
+# How far around the city centre the search reaches. Without a radius the
+# API looks for objects exactly at the point and returns the streets around
+# it, not the businesses in the city.
+SEARCH_RADIUS_M = 10000
+
 
 class TwoGisAdapter(SourceAdapter):
     """Fixture-backed 2GIS adapter.
@@ -154,28 +164,52 @@ class TwoGisLiveAdapter(TwoGisAdapter):
     async def asearch(self, query: str, city: str | None = None, limit: int = 20) -> list[SupplierRecord]:
         import httpx
 
+        from ..geo import resolve_city
+
+        # The search parameter is `q`. The API does not know `text`: it ignores
+        # an unknown parameter and answers with the first entries of the
+        # catalog, which look like a successful search but match nothing.
         params: dict[str, Any] = {
             "key": self.api_key,
-            "text": query,
+            "q": query,
             "fields": ",".join(self._request_fields()),
-            "page_size": min(limit, 50),
+            "page_size": min(limit, MAX_PAGE_SIZE),
         }
+        # The city is addressed by a point, not by an id: `city_id` must be a
+        # 64-bit number and the geo endpoints that would give one are not
+        # available to this key. The reference table has the coordinates, and
+        # the API wants them as longitude,latitude.
         if city:
-            params["city_id"] = city
+            resolved = resolve_city(city)
+            if resolved is not None:
+                params["point"] = f"{resolved.longitude},{resolved.latitude}"
+                params["radius"] = str(SEARCH_RADIUS_M)
 
         last_error: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    response = await client.get(f"{self.base_url}/items", params=params)
-                    if response.status_code == 429:
-                        raise _Retryable("429 rate limited by 2GIS")
-                    if response.status_code in (401, 403):
-                        raise PermissionError("2GIS rejected the API key")
-                    response.raise_for_status()
-                    data = response.json()
-                    items = data.get("result", {}).get("items", [])
-                    return [self._to_record(item) for item in items[:limit]]
+                    records: list[SupplierRecord] = []
+                    page = 1
+                    while len(records) < limit:
+                        page_params = dict(params)
+                        if page > 1:
+                            page_params["page"] = page
+                        response = await client.get(f"{self.base_url}/items", params=page_params)
+                        if response.status_code == 429:
+                            raise _Retryable("429 rate limited by 2GIS")
+                        if response.status_code in (401, 403):
+                            raise PermissionError("2GIS rejected the API key")
+                        response.raise_for_status()
+                        data = response.json()
+                        items = self._items_of(data)
+                        if not items:
+                            break
+                        records.extend(self._to_record(item) for item in items)
+                        if len(items) < min(limit, MAX_PAGE_SIZE):
+                            break
+                        page += 1
+                    return records[:limit]
             except _Retryable as exc:
                 last_error = exc
                 if attempt < self.max_retries:
@@ -186,6 +220,27 @@ class TwoGisLiveAdapter(TwoGisAdapter):
                 last_error = exc
                 raise
         raise last_error or RuntimeError("2GIS request failed")
+
+    @staticmethod
+    def _items_of(data: dict[str, Any]) -> list[dict[str, Any]]:
+        """The items of a response, after checking that the API accepted it.
+
+        The API answers HTTP 200 with an error inside the body, so the HTTP
+        status alone says nothing. `meta.code` is 200 for a normal answer,
+        404 with type itemNotFound when the query simply matches nothing -
+        that is an empty result, not a failure - and anything else means the
+        request was refused, which must not look like "no suppliers found".
+        """
+        meta = data.get("meta") or {}
+        code = meta.get("code")
+        error = meta.get("error") or {}
+        if code in (None, 200):
+            return list((data.get("result") or {}).get("items") or [])
+        if code == 404 and error.get("type") == "itemNotFound":
+            return []
+        raise RuntimeError(
+            f"2GIS refused the request (code {code}): {error.get('message') or error}"
+        )
 
 
 class _Retryable(Exception):

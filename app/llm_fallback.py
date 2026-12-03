@@ -67,6 +67,32 @@ class LLMUnavailable(Exception):
         self.reason = reason
 
 
+# How many tokens a request may use. The reasoning models write their
+# reasoning first and the answer after, so a small budget runs out before
+# the answer exists and the response carries no content at all. Measured on
+# MiniMax-M3.1-Flash: at 500 tokens a long verification prompt came back
+# without content about half the time, at 1500 it does not.
+MAX_TOKENS = 2000
+
+
+def _reason_of(data: Any) -> str:
+    """A short, safe reason from a response that has no content.
+
+    The provider name, the finish reason and the usage counters are safe to
+    log. The body of the response is not: it may carry the prompt.
+    """
+    try:
+        choice = (data.get("choices") or [{}])[0]
+    except (AttributeError, IndexError, TypeError):
+        return "unexpected response shape"
+    finish = choice.get("finish_reason")
+    if finish == "length":
+        return "the model used up its token budget before answering"
+    if finish:
+        return f"the model stopped with reason {finish}"
+    return "unexpected response shape"
+
+
 def _safe_reason(exc: Exception) -> str:
     """Short, non-leaking description of a provider failure."""
     if isinstance(exc, httpx.TimeoutException):
@@ -117,7 +143,7 @@ class MiniMaxProvider(_BaseHTTPProvider):
                         "model": self.model,
                         "messages": [{"role": "user", "content": prompt}],
                         "temperature": 0,
-                        "max_tokens": 500,
+                        "max_tokens": MAX_TOKENS,
                     },
                 )
                 response.raise_for_status()
@@ -128,7 +154,11 @@ class MiniMaxProvider(_BaseHTTPProvider):
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise LLMUnavailable(self.name, "unexpected response shape") from exc
+            # The model writes its reasoning first and the answer after. If the
+            # token budget runs out during the reasoning, the answer is never
+            # written and the message carries no content at all. That is not
+            # a broken response shape - the provider ran out of budget.
+            raise LLMUnavailable(self.name, _reason_of(data)) from exc
 
         self.last_telemetry = self._telemetry(
             started, data.get("model") or self.model, data.get("usage"))
@@ -175,14 +205,14 @@ class OpenCodeGoProvider(_BaseHTTPProvider):
         if self.transport == "messages":
             return {
                 "model": self.model,
-                "max_tokens": 500,
+                "max_tokens": MAX_TOKENS,
                 "messages": [{"role": "user", "content": prompt}],
             }
         return {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0,
-            "max_tokens": 500,
+            "max_tokens": MAX_TOKENS,
         }
 
     def _extract(self, data: dict[str, Any]) -> str:
