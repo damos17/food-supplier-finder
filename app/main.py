@@ -193,7 +193,11 @@ async def lifespan(app: FastAPI):
         cache_ttl=int(os.getenv("CACHE_TTL_SECONDS", "3600")),
     )
     app.state.llm = build_provider_chain()
-    log.info("started: mode=%s sources=%s", os.getenv("MODE", "mock"), registry.names())
+    log.info(
+        "started: mode=%s sources=%s",
+        os.getenv("MODE", "mock"),
+        [(adapter.identity(), adapter.mode) for adapter in registry.all()],
+    )
     yield
     store.cache_purge_expired()
 
