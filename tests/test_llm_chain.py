@@ -58,6 +58,25 @@ def test_chain_returns_first_success():
     assert secondary.calls == 1
 
 
+def test_each_failed_attempt_is_logged_not_only_the_last(caplog) -> None:
+    """@security: MiniMax failing silently before OpenCode Go's 429 left no
+    trace anywhere of *why* MiniMax was skipped. Both reasons must now
+    reach the log, not just the last provider's."""
+    import logging
+
+    primary = _StubProvider(PROVIDER_MINIMAX, fail=True)
+    secondary = _StubProvider(PROVIDER_OPENCODE_GO, fail=True)
+    chain = FallbackLLMProvider(providers=[primary, secondary])
+
+    with caplog.at_level(logging.WARNING, logger="app.llm_fallback"):
+        with pytest.raises(LLMUnavailable):
+            asyncio.run(chain.summarize("p"))
+
+    text = caplog.text
+    assert PROVIDER_MINIMAX in text and "HTTP 429" in text
+    assert PROVIDER_OPENCODE_GO in text
+
+
 def test_chain_reports_the_provider_that_answered():
     """Telemetry must name the provider that answered, for the front end."""
     primary = _StubProvider(PROVIDER_MINIMAX, fail=True)

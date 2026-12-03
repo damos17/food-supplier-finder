@@ -184,6 +184,22 @@ _MARKETPLACE_HOSTS = {
     "satom.ru",
 }
 
+
+def is_marketplace_url(url: str | None) -> bool:
+    """Whether this URL is the marketplace's own domain, not a supplier's site.
+
+    satu.kz never gives a supplier's own domain in its catalog: the
+    `website` field on every row is a link to that supplier's card on
+    satu.kz itself. Showing that as "сайт" (and scoring it as a contact
+    channel) is the same kind of invented honesty the rest of this file
+    exists to prevent - @security and @qa found both the UI label and the
+    score were wrong for exactly this reason (round of 2026-12-03).
+    """
+    if not url:
+        return False
+    host = _host_of(url).removeprefix("www.")
+    return host in _MARKETPLACE_HOSTS
+
 # The contacts of the marketplace itself. A card belongs to a supplier,
 # but the page around it belongs to the platform: the footer of satu.kz
 # carries the support number of the platform, and the phone of the
