@@ -209,6 +209,7 @@ button, input, select, textarea{ font-family: inherit; font-size: inherit; color
 .btn--primary:disabled{ background: var(--ink-muted); cursor: progress; }
 .btn--ghost{ background: transparent; border-color: var(--border-strong); color: var(--ink); }
 .btn--ghost:hover{ background: var(--surface-sunken); }
+.btn--ghost:disabled{ opacity: .55; cursor: default; }
 .btn--submit{ min-width: 120px; }
 
 /* ---------- banner ---------- */
@@ -420,6 +421,12 @@ table.compare tbody tr:hover{ background: var(--surface-sunken); }
 .score-factors__bar{ width: 80px; height:5px; border-radius:3px; background: var(--surface-sunken); overflow:hidden; flex:none; }
 .score-factors__bar-fill{ height:100%; background: var(--accent); border-radius:3px; }
 .score-factors li.is-zero .score-factors__bar-fill{ background: var(--border-strong); }
+
+.contacts-list{ list-style:none; margin:0 0 10px; padding:0; display:flex; flex-direction:column; gap:6px; }
+.contacts-list li{ display:flex; align-items:baseline; gap:8px; font-size:13px; }
+.contacts-list .contact__kind{ color: var(--ink-muted); font-size:11px; text-transform:uppercase; letter-spacing:.03em; width:72px; flex:none; }
+.contacts-list .contact__value a{ color: inherit; }
+.contacts-list .contact__unverified::after{ content:" (со страницы, не подтверждено)"; color: var(--ink-muted); font-size:11px; }
 
 table.offers{ width:100%; border-collapse: collapse; font-size:13px; }
 table.offers th{ text-align:left; font-size:11px; color: var(--ink-muted); text-transform:uppercase; padding: 6px 4px; border-bottom:1px solid var(--border); }

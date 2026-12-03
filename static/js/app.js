@@ -69,6 +69,10 @@
 
   // ---------- sources panel ----------
 
+  const SOURCE_REASON_LABELS = {
+    no_regional_coverage: 'нет данных по региону',
+  };
+
   async function loadSources() {
     const box = document.getElementById('sources');
     try {
@@ -80,7 +84,14 @@
         const dot = document.createElement('span');
         dot.className = 'source-chip__dot';
         const label = document.createElement('span');
-        label.textContent = s.name + ' · ' + (s.available ? 'доступен' : 'источник недоступен');
+        let statusText = s.available ? 'доступен' : 'источник недоступен';
+        if (s.reason) {
+          // Unknown reason codes are shown as-is (underscores -> spaces)
+          // rather than silently dropped: a code we haven't mapped yet is
+          // still more honest than pretending the source is plain "available".
+          statusText += ' — ' + (SOURCE_REASON_LABELS[s.reason] || s.reason.replace(/_/g, ' '));
+        }
+        label.textContent = s.name + ' · ' + statusText;
         chip.append(dot, label);
         box.appendChild(chip);
       }
@@ -566,6 +577,10 @@
   const whyContactText = document.getElementById('whyContactText');
   const scoreFactorsSection = document.getElementById('scoreFactorsSection');
   const scoreFactorsList = document.getElementById('scoreFactorsList');
+  const contactsList = document.getElementById('contactsList');
+  const contactsEmpty = document.getElementById('contactsEmpty');
+  const enrichBtn = document.getElementById('enrichBtn');
+  const enrichStatus = document.getElementById('enrichStatus');
   const offersBody = document.getElementById('offersBody');
   const offersEmpty = document.getElementById('offersEmpty');
   const notesList = document.getElementById('notesList');
@@ -619,6 +634,14 @@
     whyContactText.textContent = '';
     scoreFactorsSection.hidden = true;
     scoreFactorsList.innerHTML = '';
+    contactsList.innerHTML = '';
+    contactsList.hidden = true;
+    contactsEmpty.hidden = true;
+    enrichStatus.hidden = true;
+    enrichStatus.textContent = '';
+    enrichBtn.disabled = false;
+    enrichBtn.hidden = false;
+    enrichBtn.textContent = 'Найти контакты';
     offersBody.innerHTML = '';
     notesList.innerHTML = '';
     offersEmpty.hidden = true;
@@ -717,6 +740,15 @@
 
       fact('Источник', textOrNA(s.source ? `${s.source} / ${s.source_id || '—'}` : null));
 
+      renderContacts(d.contacts || []);
+      if (!s.website) {
+        enrichBtn.hidden = true;
+        enrichStatus.hidden = false;
+        enrichStatus.textContent = 'Сайт поставщика не указан — контакты искать негде.';
+      } else {
+        enrichBtn.hidden = false;
+      }
+
       // offers
       if (d.offers && d.offers.length) {
         for (const o of d.offers) {
@@ -750,6 +782,90 @@
       drawerCategory.textContent = err.message || '';
     }
   }
+
+  const CONTACT_KIND_LABELS = {
+    phone: 'Телефон', email: 'Email', whatsapp: 'WhatsApp', website: 'Сайт',
+  };
+  const MAX_CONTACTS_PER_KIND = 5; // defensive cap, see @security's note on
+                                    // unbounded scraped-link lists
+
+  function renderContacts(contacts) {
+    contactsList.innerHTML = '';
+    if (!contacts.length) {
+      contactsEmpty.hidden = false;
+      contactsList.hidden = true;
+      return;
+    }
+    contactsEmpty.hidden = true;
+    const byKind = {};
+    for (const c of contacts) {
+      if (!c || !c.value) continue;
+      (byKind[c.kind] = byKind[c.kind] || []).push(c);
+    }
+    let shown = 0;
+    for (const kind of Object.keys(byKind)) {
+      for (const c of byKind[kind].slice(0, MAX_CONTACTS_PER_KIND)) {
+        const li = document.createElement('li');
+        const kindLabel = document.createElement('span');
+        kindLabel.className = 'contact__kind';
+        kindLabel.textContent = CONTACT_KIND_LABELS[kind] || kind;
+        const valueSpan = document.createElement('span');
+        valueSpan.className = 'contact__value' + (c.verified ? '' : ' contact__unverified');
+        let href = null;
+        if (kind === 'website') {
+          href = safeHref(c.value);
+        } else if (kind === 'email' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.value)) {
+          href = `mailto:${c.value}`;
+        }
+        if (href) {
+          const a = document.createElement('a');
+          a.href = href; a.textContent = c.value;
+          a.target = '_blank'; a.rel = 'noopener noreferrer nofollow';
+          valueSpan.appendChild(a);
+        } else {
+          valueSpan.appendChild(document.createTextNode(c.value));
+        }
+        li.append(kindLabel, valueSpan);
+        contactsList.appendChild(li);
+        shown++;
+      }
+    }
+    contactsList.hidden = shown === 0;
+    if (shown === 0) contactsEmpty.hidden = false;
+  }
+
+  enrichBtn.addEventListener('click', async () => {
+    if (!currentSupplierId) return;
+    enrichBtn.disabled = true;
+    enrichBtn.textContent = 'Ищем контакты…';
+    enrichStatus.hidden = true;
+    try {
+      const res = await getJSON('/api/enrich', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ supplier_ids: [currentSupplierId] }),
+      });
+      const entry = (res.enriched || [])[0];
+      const supplierIdAtRequest = currentSupplierId;
+      await openDrawer(supplierIdAtRequest); // re-fetch: shows whatever landed in the store
+      if (entry && entry.reason) {
+        enrichStatus.hidden = false;
+        enrichStatus.textContent = entry.reason;
+      } else if (entry && (!entry.contacts || !entry.contacts.length)) {
+        enrichStatus.hidden = false;
+        enrichStatus.textContent = 'Контакты не найдены, см. источник.';
+      }
+    } catch (err) {
+      enrichBtn.disabled = false;
+      enrichBtn.textContent = 'Найти контакты';
+      enrichStatus.hidden = false;
+      // err.message is the server's own text (e.g. the shared live-search
+      // limit message) — shown as-is, not reworded, so it stays honest
+      // about what actually happened.
+      enrichStatus.textContent = err.message || 'Не удалось получить контакты.';
+    }
+  });
+
 
   function renderNotes(notes) {
     notesList.innerHTML = '';
