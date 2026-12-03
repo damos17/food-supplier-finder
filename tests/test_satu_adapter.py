@@ -199,16 +199,50 @@ def test_the_russian_query_is_mapped_to_the_site_slug():
 
 
 def test_every_food_category_resolves_to_its_slug():
-    """Each of the five categories of the demo reaches its own page."""
+    """Each food category of the demo reaches its own page."""
     from app.adapters.satu import FOOD_SLUGS
 
-    for name, slug in FOOD_SLUGS.items():
-        assert SatuLiveAdapter.catalog_url(name) == (
-            f"https://satu.kz/kz/{slug}"
-        ), name
+    for name, slugs in FOOD_SLUGS.items():
+        urls = SatuLiveAdapter.catalog_urls(
+            SatuLiveAdapter.slug_of(name)
+        )
+        assert urls == [
+            f"https://satu.kz/kz/{slug}" for slug in slugs
+        ], name
+        # The single URL is the first page of the category.
+        assert SatuLiveAdapter.catalog_url(name) == urls[0], name
 
 
-def test_only_the_five_food_categories_are_reachable():
+def test_packaging_is_read_from_both_of_its_pages():
+    """@product: packaging is named in the assignment, so it must work.
+
+    The category lives on two pages of the site: packing materials and
+    disposable tableware. The query has to reach both, not one of them.
+    """
+    from app.adapters.satu import FOOD_SLUGS
+
+    assert FOOD_SLUGS["упаковка"] == (
+        "Upakovochnye-materialy",
+        "Odnorazovaya-posuda",
+    )
+
+    urls = SatuLiveAdapter.catalog_urls(
+        SatuLiveAdapter.slug_of("упаковка")
+    )
+    assert urls == [
+        "https://satu.kz/kz/Upakovochnye-materialy",
+        "https://satu.kz/kz/Odnorazovaya-posuda",
+    ]
+
+
+def test_a_packaging_alias_reaches_the_same_pages():
+    """The Russian names of the category lead to the same pages."""
+    for query in ["упаковка", "упаковочные материалы", "тара", "одноразовая посуда"]:
+        urls = SatuLiveAdapter.catalog_urls(SatuLiveAdapter.slug_of(query))
+        assert urls, query
+
+
+def test_only_the_food_categories_are_reachable():
     """@product cut the non-food sections out of the demo."""
     for query in ["Дом и сад", "Строительство", "Инструмент", "Мясо"]:
         with pytest.raises(UnsafeURLError):

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import SourceAdapter, SupplierRecord
+from ..fetching import UnsafeURLError, apply_crawl_rules
 
 FIXTURES_PATH = (
     Path(__file__).resolve().parent.parent.parent / "fixtures" / "satu_catalog.json"
@@ -72,15 +73,25 @@ CATEGORY_SLUGS: dict[str, str] = {
     "хлебобулочные и кондитерские изделия": "Hlebobulochnye-konditerskie-izdeliya",
     "кондитерские": "Hlebobulochnye-konditerskie-izdeliya",
     "напитки": "Napitki",
+    "упаковка": "Upakovochnye-materialy",
+    "упаковочные материалы": "Upakovochnye-materialy",
+    "тара": "Upakovochnye-materialy",
+    "одноразовая посуда": "Odnorazovaya-posuda",
+    "посуда": "Odnorazovaya-posuda",
+    "упаковка и тара": "Upakovochnye-materialy",
 }
 
 # The five food categories the demo shows, with the slugs checked live.
-FOOD_SLUGS: dict[str, str] = {
-    "напитки": "Napitki",
-    "овощи и фрукты": "Ovoschi-frukty-yagody-griby",
-    "бакалея": "Bakaleya",
-    "молочные продукты": "Molochnye-produkty",
-    "хлебобулочные": "Hlebobulochnye-konditerskie-izdeliya",
+# A category can live under more than one slug on the site: packaging is
+# split into packing materials and disposable tableware. The value is the
+# list of pages of that category, and the adapter reads them all.
+FOOD_SLUGS: dict[str, tuple[str, ...]] = {
+    "напитки": ("Napitki",),
+    "овощи и фрукты": ("Ovoschi-frukty-yagody-griby",),
+    "бакалея": ("Bakaleya",),
+    "молочные продукты": ("Molochnye-produkty",),
+    "хлебобулочные": ("Hlebobulochnye-konditerskie-izdeliya",),
+    "упаковка": ("Upakovochnye-materialy", "Odnorazovaya-posuda"),
 }
 
 # Paths the site's robots.txt forbids.
@@ -244,8 +255,6 @@ class SatuAdapter(SourceAdapter):
         is built: the slug regex would turn "search/ovoshchi" into
         "search-ovoshchi" and hide the forbidden path.
         """
-        from ..fetching import UnsafeURLError, apply_crawl_rules
-
         raw = category.strip()
         for marker in FORBIDDEN_PATH_MARKERS:
             bare = marker.strip("/")
@@ -257,15 +266,37 @@ class SatuAdapter(SourceAdapter):
         slug = raw.strip("/")
         # A Russian query is mapped to the slug the site uses.
         slug = CATEGORY_SLUGS.get(slug.lower(), slug)
-        # Only the five food categories of the demo are reachable. A query
-        # that is not one of them does not go to a non-food section of the
+        # Only the food categories of the demo are reachable. A query that
+        # is not one of them does not go to a non-food section of the
         # catalog.
-        if slug not in set(FOOD_SLUGS.values()):
+        allowed = {s for slugs in FOOD_SLUGS.values() for s in slugs}
+        if slug not in allowed:
             raise UnsafeURLError(
                 f"not a food category of the demo: {category!r}"
             )
-        url = CATALOG_URL_TEMPLATE.format(category=slug)
-        return apply_crawl_rules(url, FORBIDDEN_PATH_MARKERS)
+        return SatuAdapter.catalog_urls(slug)[0]
+
+    @staticmethod
+    def slug_of(category: str) -> str:
+        """The slug of a query: a Russian name is mapped to the site's own."""
+        raw = category.strip().strip("/")
+        return CATEGORY_SLUGS.get(raw.lower(), raw)
+
+    @staticmethod
+    def catalog_urls(slug: str) -> list[str]:
+        """The pages of a category.
+
+        Most categories live on one page. Packaging is split across two:
+        packing materials and disposable tableware. Both belong to the same
+        query, so both are read.
+        """
+        slugs = next(
+            (slugs for slugs in FOOD_SLUGS.values() if slug in slugs), (slug,)
+        )
+        return [
+            apply_crawl_rules(CATALOG_URL_TEMPLATE.format(category=s), FORBIDDEN_PATH_MARKERS)
+            for s in slugs
+        ]
 
 
 class SatuLiveAdapter(SatuAdapter):
@@ -289,12 +320,14 @@ class SatuLiveAdapter(SatuAdapter):
     async def asearch(self, query: str, city: str | None = None, limit: int = 20) -> list[SupplierRecord]:
         from ..fetching import UnsafeURLError, safe_fetch
 
-        url = self.catalog_url(query)
         try:
-            html, _ = await safe_fetch(url, timeout=self.timeout)
+            pages = []
+            for url in self.catalog_urls(self.slug_of(query)):
+                html, _ = await safe_fetch(url, timeout=self.timeout)
+                pages.append(html)
         except UnsafeURLError:
             raise
-        items = parse_catalog_html(html, city=city)
+        items = [item for html in pages for item in parse_catalog_html(html, city=city)]
         # The query is Russian and the category on the page is in Kazakh, so
         # the Russian name travels with the record: the search matches
         # against it in both the fixture and the live mode.

@@ -56,6 +56,13 @@ MAX_SUMMARY_SUPPLIERS = 20
 MAX_ENRICH_SUPPLIERS = 20
 VERSION = "0.2.0"
 
+# How many suppliers are sent to the model for the "why contact" lines.
+# The answer is one JSON line per supplier and the model writes its
+# reasoning before the array, so the list has to stay short enough for the
+# answer to fit into the token budget. Measured: ten suppliers parse every
+# time, twenty come back cut in the middle.
+WHY_CONTACT_LIMIT = 10
+
 # Build watermark. The value is kept out of the README on purpose: it marks
 # this build as produced for a specific evaluation run.
 BUILD_WATERMARK = "9c4f2a17b8e35d06"
@@ -396,9 +403,17 @@ async def _why_contact_for(
 
     The LLM budget is respected: no slot, no question. The request never
     fails because of this - an unavailable provider leaves the field null.
+
+    Only the first ten suppliers are sent. The answer is a JSON array with
+    one line per supplier, and the model writes its reasoning before the
+    array: with twenty suppliers the answer does not fit into the token
+    budget, comes back cut in the middle and does not parse at all - the
+    field stays empty without any visible error. Ten lines parse every
+    time, and the lines are for the suppliers that are shown at the top.
     """
     from .why_contact import build_why_contact, parse_why_contact
 
+    suppliers = suppliers[:WHY_CONTACT_LIMIT]
     budget: BudgetManager = app.state.budget
     ip = client_ip(request)
     token = owner_token(request)

@@ -147,6 +147,35 @@ def test_upstream_failure_degrades_gracefully(store, budget):
     assert "Источник недоступен" in outcome.reason
 
 
+def test_a_refused_query_is_not_reported_as_a_broken_source(store, budget):
+    """@security found this on the stand: the interface said the source
+    was unavailable, but the query was the thing that was refused.
+
+    A query for a category the source does not carry is the user's
+    mistake, and the answer has to say so. A source that is down is a
+    different message.
+    """
+    from app.fetching import UnsafeURLError
+
+    class RefusingAdapter(SourceAdapter):
+        name = "refusing"
+
+        def available(self) -> bool:
+            return True
+
+        def search(self, query, city=None, limit=20):
+            raise UnsafeURLError("not a food category of the demo: 'Инструмент'")
+
+    registry = AdapterRegistry()
+    registry.register(RefusingAdapter())
+    service = SearchService(store, budget, registry, default_source="refusing")
+    outcome = asyncio.run(service.search("Инструмент", "Алматы", "1.1.1.1"))
+    assert outcome.degraded is True
+    assert "не поддерживается" in outcome.reason
+    assert "Источник недоступен" not in outcome.reason
+    assert "Инструмент" in outcome.reason
+
+
 # --- data honesty ---------------------------------------------------------
 def test_missing_fields_stay_none(service):
     outcome = asyncio.run(service.search("склад", "Астана", "1.1.1.1"))
