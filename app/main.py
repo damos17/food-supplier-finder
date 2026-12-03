@@ -21,6 +21,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -32,7 +33,11 @@ from .adapters.satu import SatuAdapter, SatuLiveAdapter
 from .adapters.satom import SatomAdapter, SatomLiveAdapter
 from .adapters.twogis import TwoGisAdapter, TwoGisLiveAdapter
 from .budget import BudgetManager
-from .enrichment import read_supplier_site
+from .adapters.satu import FORBIDDEN_PATH_MARKERS as SATU_FORBIDDEN_PATH_MARKERS
+from .enrichment import (
+    FORBIDDEN_PATH_MARKERS as ENRICHMENT_FORBIDDEN_PATH_MARKERS,
+    read_supplier_site,
+)
 from .geo import list_cities, resolve_city
 from .llm import MockLLMProvider, build_provider, build_summarizer_prompt
 from .llm_fallback import FallbackLLMProvider, LLMUnavailable, build_provider_chain
@@ -60,6 +65,19 @@ log = logging.getLogger(__name__)
 # How many supplier sites are fetched at the same time. Three keeps the
 # answer quick without hammering somebody else's server.
 ENRICH_CONCURRENCY = 3
+
+
+def robots_markers_for(site_url: str) -> tuple[str, ...]:
+    """The crawl rules of the site the page comes from.
+
+    A card of satu.kz goes by the rules of satu.kz: its robots.txt
+    forbids a query string, and the address of the card comes from the
+    page, so it has to be checked before it is fetched.
+    """
+    host = (urlparse(site_url).hostname or "").lower()
+    if host == "satu.kz" or host.endswith(".satu.kz"):
+        return SATU_FORBIDDEN_PATH_MARKERS
+    return ENRICHMENT_FORBIDDEN_PATH_MARKERS
 
 # Logging is configured BEFORE masking is installed: the handler filter pass
 # needs the handlers to exist.
@@ -504,6 +522,7 @@ async def enrich(request: Request) -> dict[str, Any]:
             contacts, facts, _html = await read_supplier_site(
                 site, provider, supplier.get("name") or supplier_id,
                 slot=take_llm_slot, cards=cards,
+                markers=robots_markers_for(site),
             )
         for contact in contacts:
             store.upsert_contact({

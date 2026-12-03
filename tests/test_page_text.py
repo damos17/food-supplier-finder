@@ -14,6 +14,7 @@ and the script blocks of the page hold JSON-LD and the state of the page.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -331,3 +332,58 @@ def test_the_card_of_the_live_page_is_found_from_the_product_page():
         _read_card(), "https://satu.kz/kz/p120170200-muka-pshenichnaya-hlebopekarnaya.html",
     )
     assert card == "https://satu.kz/kz/c344982-too-lamkor.html"
+
+
+# --- the card goes by the rules of the source -------------------------------
+def test_the_card_of_a_marketplace_goes_by_its_robots_rules():
+    """@security: the address of the card comes from the page, so it has
+    to be checked before it is fetched - satu.kz forbids a query string."""
+    from app.main import robots_markers_for
+    from app.adapters.satu import FORBIDDEN_PATH_MARKERS as SATU_MARKERS
+
+    markers = robots_markers_for("https://satu.kz/kz/p120170200-muka.html")
+    assert "/search" in markers
+    assert markers == SATU_MARKERS
+
+
+def test_the_card_of_an_ordinary_site_goes_by_the_generic_rules():
+    from app.main import robots_markers_for
+    from app.enrichment import FORBIDDEN_PATH_MARKERS as GENERIC
+
+    assert robots_markers_for("https://example.kz/") == GENERIC
+
+
+def test_a_card_with_a_query_string_is_not_fetched():
+    """The card is refused before the request, not after it."""
+    import app.enrichment as enrichment
+    from app.adapters.satu import FORBIDDEN_PATH_MARKERS as SATU_MARKERS
+
+    asked: list[str] = []
+
+    async def fake_fetch(url, timeout=10):
+        asked.append(url)
+        return "<html><body><p>Алматы</p></body></html>", url
+
+    original = enrichment.safe_fetch
+    enrichment.safe_fetch = fake_fetch
+    try:
+
+        class Provider:
+            async def summarize(self, prompt, slot=None):
+                return "[]"
+
+        html = ('<html><body><a href="/kz/c344982-x.html?ref=ad">'
+                'Компания</a></body></html>')
+
+        async def run():
+            return await enrichment.read_supplier_site(
+                "https://satu.kz/kz/p120170200-muka.html", Provider(), "s",
+                markers=SATU_MARKERS,
+            )
+
+        contacts, facts, _html = asyncio.run(run())
+    finally:
+        enrichment.safe_fetch = original
+
+    # The product page was fetched, the card with the query was not.
+    assert asked == ["https://satu.kz/kz/p120170200-muka.html"]

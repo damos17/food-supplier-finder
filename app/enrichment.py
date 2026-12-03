@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from urllib.parse import urlparse
 
 from .htmltext import html_to_text, json_ld
@@ -380,6 +380,7 @@ async def read_supplier_site(
     timeout: float = 10.0,
     slot: Callable[[], bool] | None = None,
     cards: dict[str, tuple[str, str]] | None = None,
+    markers: Iterable[str] = FORBIDDEN_PATH_MARKERS,
 ) -> tuple[list[Contact], list[Fact], str]:
     """Fetch a supplier's site once and read both the contacts and the facts.
 
@@ -393,6 +394,9 @@ async def read_supplier_site(
     """
     if cards is None:
         cards = {}
+    # The rules of the source the page comes from. A card of satu.kz goes
+    # by the rules of satu.kz.
+    markers = tuple(markers)
 
     try:
         url = apply_crawl_rules(site_url, FORBIDDEN_PATH_MARKERS)
@@ -420,6 +424,15 @@ async def read_supplier_site(
     # kept for the length of the call: the company is asked once.
     card = _supplier_card(html, final_url)
     if card and card != final_url:
+        # The address of the card comes from the page, so it goes through
+        # the crawl rules of the source before it is fetched: a query
+        # string or a forbidden path must not reach the site.
+        try:
+            card = apply_crawl_rules(card, markers)
+        except UnsafeURLError as exc:
+            log.info("skip the card of %s: %s", supplier_name or site_url, exc)
+            card = None
+    if card:
         if card in cards:
             card_html, card_url = cards[card]
         else:
