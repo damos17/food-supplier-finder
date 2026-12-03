@@ -383,13 +383,20 @@ async def search(
     # The one field the LLM writes. It is only asked for when there is
     # something to say and a budget slot is available; a failure leaves the
     # field null and the rest of the answer untouched.
+    #
+    # A repeated query comes from the cache with the lines already in it,
+    # and the model is not asked again: the daily budget is small and a
+    # demo that reloads the page must not spend it.
     if enriched and not payload.get("degraded"):
-        why = await _why_contact_for(enriched, request)
-        if why:
-            for row in enriched:
-                line = why.get(row.get("supplier_id", ""))
-                if line:
-                    row["why_contact"] = line
+        why = service.cached_why_contact(outcome.cache_key)
+        if not why:
+            why = await _why_contact_for(enriched, request)
+            if why:
+                service.cache_why_contact(outcome.cache_key, why)
+        for row in enriched:
+            line = why.get(row.get("supplier_id", ""))
+            if line:
+                row["why_contact"] = line
 
     payload["suppliers"] = enriched
     return JSONResponse(status_code=200, content=payload)
@@ -414,6 +421,10 @@ async def _why_contact_for(
     from .why_contact import build_why_contact, parse_why_contact
 
     suppliers = suppliers[:WHY_CONTACT_LIMIT]
+    # The lines may already be there from the cache. Then the model is not
+    # asked: it is the expensive part, and the budget is per day.
+    if all(row.get("why_contact") for row in suppliers):
+        return {}
     budget: BudgetManager = app.state.budget
     ip = client_ip(request)
     token = owner_token(request)
