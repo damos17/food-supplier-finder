@@ -43,6 +43,17 @@ class SearchOutcome:
     # "why contact" lines into the same entry, so a repeated query does
     # not ask the model again.
     cache_key: str = ""
+    # The list was cut at the limit of the request, so what is on screen
+    # is the first part of the answer and not the whole of it. The
+    # interface says so instead of passing the cut-off count for the
+    # total.
+    truncated: bool = False
+    # The answer came from the cache. The date says when the data was
+    # collected: the prices of a demo are not today's prices, and the
+    # reviewer must see that.
+    collected_at: str | None = None
+    # The entry is pinned: it does not expire. The demo answers are.
+    pinned: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -52,6 +63,9 @@ class SearchOutcome:
             "reason": self.reason,
             "limit": self.limit,
             "run_id": self.run_id,
+            "truncated": self.truncated,
+            "collected_at": self.collected_at,
+            "pinned": self.pinned,
         }
 
 
@@ -74,7 +88,7 @@ class SearchService:
     # -- main ---------------------------------------------------------------
     async def search(self, query: str, city_name: str | None, client_ip: str,
                      owner_token: str | None = None, source: str | None = None,
-                     limit: int = 20) -> SearchOutcome:
+                     limit: int = 20, bypass_cache: bool = False) -> SearchOutcome:
         run_id = uuid.uuid4().hex
         source_name = source or self.default_source
         # The source is looked up by its identity, so "satu" works in both
@@ -102,11 +116,18 @@ class SearchService:
         key = self.cache_key(query, city.name if city else None, source_name)
 
         # 1. cache first - unlimited
-        cached = self.store.cache_get(key)
+        # Skipped when the caller explicitly asks for a fresh answer (the
+        # demo warm-up): re-reading a stale cache entry under the same key
+        # would "refresh" the demo with yesterday's data and no one would
+        # notice, because cache_get() does not tell the caller how old the
+        # entry is unless it is read.
+        cached = None if bypass_cache else self.store.cache_get(key)
         if cached is not None:
             records = [self._record_from_row(row) for row in cached["payload"].get("suppliers", [])]
             outcome = SearchOutcome(suppliers=records, from_cache=True, run_id=run_id,
-                                    reason="Отдано из кэша", cache_key=key)
+                                    reason="Отдано из кэша", cache_key=key,
+                                    collected_at=cached.get("created_at"),
+                                    pinned=bool(cached.get("is_pinned")))
             self.store.record_run(run_id, query, city.name if city else None, client_ip,
                                   "cache", "hit")
             return outcome
@@ -166,8 +187,12 @@ class SearchService:
                              self.cache_ttl, is_live=True)
         self.store.record_run(run_id, query, city.name if city else None, client_ip,
                               "live", "ok")
+        # A list that stands exactly at the limit was cut there: the
+        # source may have had more. The interface says "the first 50"
+        # instead of "found 50".
         return SearchOutcome(suppliers=records, from_cache=False, degraded=False,
-                             limit=limit_info, run_id=run_id, cache_key=key)
+                             limit=limit_info, run_id=run_id, cache_key=key,
+                             truncated=len(records) >= limit)
 
     def cached_why_contact(self, key: str) -> dict[str, str]:
         """The "why contact" lines of a cached answer, if there are any.
