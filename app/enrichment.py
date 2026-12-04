@@ -67,6 +67,12 @@ class Contact:
     verified: bool = False
     confidence: float | None = None
     note: str | None = None
+    # True when this came from the page's own structured data (JSON-LD on
+    # a satu.kz card), not a regex guess over free text. There is nothing
+    # for the LLM to verify here - it is the source stating its own fact,
+    # not a scrape that might be noise. @product's rule after @devops
+    # measured the LLM budget each verification call was burning (2026-12-03).
+    structured: bool = False
 
     def to_row(self) -> dict[str, Any]:
         return {
@@ -76,6 +82,7 @@ class Contact:
             "verified": 1 if self.verified else 0,
             "confidence": self.confidence,
             "note": self.note,
+            "structured": self.structured,
         }
 
 
@@ -282,7 +289,7 @@ def extract_contacts(html: str, source_url: str) -> list[Contact]:
     per_kind: dict[str, int] = {}
     allowed_hosts = _allowed_hosts(source_url)
 
-    def add(kind: str, value: str) -> None:
+    def add(kind: str, value: str, structured: bool = False) -> None:
         value = value.strip().rstrip(".,;)")
         if not value or len(value) > 200:
             return
@@ -293,7 +300,14 @@ def extract_contacts(html: str, source_url: str) -> list[Contact]:
             return
         seen.add(key)
         per_kind[kind] = per_kind.get(kind, 0) + 1
-        contacts.append(Contact(kind=kind, value=value, source_url=source_url))
+        contacts.append(Contact(
+            kind=kind, value=value, source_url=source_url,
+            structured=structured,
+            # Structured data is the source stating its own fact - verified
+            # by definition, nothing for the LLM to confirm.
+            verified=structured,
+            confidence=1.0 if structured else None,
+        ))
 
     # The structured data of the page names the contacts outright. On the
     # card of a supplier that is where the telephone and the email are:
@@ -314,7 +328,12 @@ def extract_contacts(html: str, source_url: str) -> list[Contact]:
                 }
                 if not _is_supplier_page(value, allowed_hosts, marketplace):
                     continue
-            add(kind, value)
+                add(kind, value)
+                continue
+            # Phone and email are the only kinds JSON-LD states outright
+            # as a fact of the source - that's what makes them exempt
+            # from LLM verification below, not just "came from JSON-LD".
+            add(kind, value, structured=True)
 
     for match in _EMAIL_RE.findall(text):
         add("email", match)
@@ -364,11 +383,20 @@ async def verify_contacts(contacts: list[Contact], provider, supplier_name: str,
 
     `slot` reserves one LLM call before the request. The call is a real
     request to a paid provider, so it is counted even when it fails.
+
+    A contact already marked `structured=True` (phone/email read straight
+    from the source's own JSON-LD) is excluded from the prompt and the
+    slot reservation: it is already `verified=True` from extract_contacts,
+    there is no claim here to check. Before this change every verification
+    call priced in all of them, so `--no-pin` over 7 demo queries burned
+    70-80 LLM calls instead of the ~7 actually needed for "почему связаться"
+    (@devops measured this against the stand's daily budget, 2026-12-03).
     """
-    if not contacts:
+    candidates = [c for c in contacts if not c.structured]
+    if not candidates:
         return contacts
 
-    candidate_text = _candidate_text(contacts)
+    candidate_text = _candidate_text(candidates)
     prompt = (
         "Ты проверяешь контактные данные поставщика. Данные извлечены regex из "
         "страницы сайта и могут быть ложными. Для каждой строки верни JSON-массив "

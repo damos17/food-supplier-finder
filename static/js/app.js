@@ -879,7 +879,7 @@
 
       fact('Источник', textOrNA(s.source ? `${s.source} / ${s.source_id || '—'}` : null));
 
-      renderContacts(d.contacts || []);
+      renderContacts(d.contacts || [], s.source);
       if (!s.website) {
         enrichBtn.hidden = true;
         enrichStatus.hidden = false;
@@ -928,7 +928,13 @@
   const MAX_CONTACTS_PER_KIND = 5; // defensive cap, see @security's note on
                                     // unbounded scraped-link lists
 
-  function renderContacts(contacts) {
+  const SOURCE_STRUCTURED_LABELS = {
+    '2gis': 'из карточки в 2ГИС',
+    satu: 'из карточки на satu.kz',
+    satom: 'из карточки на satom.ru',
+  };
+
+  function renderContacts(contacts, source) {
     contactsList.innerHTML = '';
     if (!contacts.length) {
       contactsEmpty.hidden = false;
@@ -949,7 +955,12 @@
         kindLabel.className = 'contact__kind';
         kindLabel.textContent = CONTACT_KIND_LABELS[kind] || kind;
         const valueSpan = document.createElement('span');
-        valueSpan.className = 'contact__value' + (c.verified ? '' : ' contact__unverified');
+        // A phone/email read from the source's own structured data (JSON-LD
+        // on a satu.kz card) was never a regex guess, so there is nothing
+        // for the LLM to confirm - @product's rule after @devops measured
+        // the LLM budget: skip the call, label it honestly instead of
+        // showing "непроверено" for data that was never in question.
+        valueSpan.className = 'contact__value' + (c.structured || c.verified ? '' : ' contact__unverified');
         let href = null;
         if (kind === 'website') {
           href = safeHref(c.value);
@@ -969,6 +980,12 @@
           valueSpan.appendChild(document.createTextNode(c.value));
         }
         li.append(kindLabel, valueSpan);
+        if (c.structured) {
+          const badge = document.createElement('span');
+          badge.className = 'contact__badge';
+          badge.textContent = SOURCE_STRUCTURED_LABELS[source] || 'из карточки источника';
+          li.appendChild(badge);
+        }
         contactsList.appendChild(li);
         shown++;
       }
