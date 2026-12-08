@@ -38,7 +38,7 @@ def test_the_product_fields_have_the_agreed_shape():
     )
     assert set(fields) == {
         "score", "score_factors", "why_contact", "certificates", "delivery",
-        "service_region",
+        "service_region", "website_is_source",
     }
     assert isinstance(fields["score"], int)
     assert isinstance(fields["score_factors"], list)

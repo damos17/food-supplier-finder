@@ -15,7 +15,7 @@ from .scoring import build_product_fields
 
 PRODUCT_FIELDS = (
     "score", "score_factors", "why_contact", "certificates", "delivery",
-    "service_region",
+    "service_region", "website_is_source",
 )
 
 

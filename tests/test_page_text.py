@@ -310,6 +310,39 @@ def test_the_card_of_the_live_page_gives_the_phone_and_the_email():
     assert kinds["email"] == "29.09.76@inbox.ru"
 
 
+def test_the_phone_and_email_from_json_ld_are_already_verified():
+    """@product's rule: JSON-LD states its own fact, there is nothing for
+    the LLM to confirm - these come back structured=True, verified=True,
+    confidence=1.0, so the UI shows them without a verification call."""
+    card = _read_card()
+    contacts = extract_contacts(card, "https://satu.kz/kz/c344982-too-lamkor.html")
+    by_kind = {c.kind: c for c in contacts}
+    assert by_kind["phone"].structured is True
+    assert by_kind["phone"].verified is True
+    assert by_kind["phone"].confidence == 1.0
+    assert by_kind["email"].structured is True
+    assert by_kind["email"].verified is True
+
+
+def test_a_website_found_via_json_ld_is_not_marked_structured():
+    """Only phone/email are a fact JSON-LD states outright; a website is
+    still just a link, verified by host like any other website contact."""
+    card = _read_card()
+    contacts = extract_contacts(card, "https://satu.kz/kz/c344982-too-lamkor.html")
+    websites = [c for c in contacts if c.kind == "website"]
+    assert websites
+    assert all(not c.structured for c in websites)
+
+
+def test_a_phone_found_by_regex_in_free_text_is_not_structured():
+    html = "<p>Позвоните: +7 727 123-45-67</p>"
+    contacts = extract_contacts(html, "https://example.kz/")
+    phones = [c for c in contacts if c.kind == "phone"]
+    assert phones
+    assert all(not c.structured for c in phones)
+    assert all(not c.verified for c in phones)
+
+
 def test_the_card_of_the_live_page_has_no_junk_contacts():
     """Only the supplier's own pages: the card and their products."""
     card = _read_card()

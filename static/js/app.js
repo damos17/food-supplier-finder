@@ -299,6 +299,34 @@
     return linkNode(value.text, value.source_url, value.text);
   }
 
+  // satu.kz (and 2ГИС) never give a supplier's own domain: `website` is a
+  // link to that supplier's card on the source itself. Captioning that
+  // "сайт" is a lie a reviewer would act on (open it expecting the
+  // supplier's own page, land on satu.kz instead) — @security found this
+  // live. The backend tells us which case it is via `website_is_source`,
+  // a boolean, not a domain list we'd have to keep in sync here ourselves.
+  const SOURCE_CARD_LABELS = {
+    '2gis': 'карточка в 2ГИС',
+    satu: 'карточка на satu.kz',
+    satom: 'карточка на satom.ru',
+  };
+
+  function websiteLinkLabel(supplier) {
+    if (!supplier.website_is_source) return 'сайт';
+    return SOURCE_CARD_LABELS[supplier.source] || `карточка в источнике (${supplier.source || '—'})`;
+  }
+
+  const SOURCE_CARD_TITLES = {
+    '2gis': 'Карточка в 2ГИС',
+    satu: 'Карточка на satu.kz',
+    satom: 'Карточка на satom.ru',
+  };
+
+  function websiteFactLabel(supplier) {
+    if (!supplier.website_is_source) return 'Сайт';
+    return SOURCE_CARD_TITLES[supplier.source] || `Карточка в источнике (${supplier.source || '—'})`;
+  }
+
   // Score scale assumed 0-100 per the field contract (score, score_factors,
   // why_contact) until @backend's schema commit says otherwise — null-safe
   // either way, same as every other optional field in this app.
@@ -382,7 +410,7 @@
         if (bits.length) contactsCell.appendChild(document.createTextNode(' · '));
         const a = document.createElement('a');
         a.href = websiteHref;
-        a.textContent = 'сайт';
+        a.textContent = websiteLinkLabel(supplier);
         a.target = '_blank';
         a.rel = 'noopener noreferrer nofollow';
         contactsCell.appendChild(a);
@@ -515,6 +543,12 @@
         if ((key === 'delivery' || key === 'service_region') && v && typeof v === 'object') {
           v = v.text || '';
         }
+        // A satu.kz/2ГИС "website" is a link to the supplier's card on
+        // the source, not their own site: @security asked for it to move
+        // into "Источник" and leave "Сайт" blank, so the CSV does not
+        // repeat the same false "сайт" label the table and drawer used to.
+        if (key === 'website' && s.website_is_source) v = '';
+        if (key === 'source' && s.website_is_source && s.website) v = `${v} — ${s.website}`;
         return csvCell(v);
       }).join(';'));
     }
@@ -767,7 +801,7 @@
       fact('Регион работы', sourcedTextNode(s.service_region));
       fact('Телефон', textOrNA(s.phone));
 
-      fact('Сайт', linkNode(s.website, s.website));
+      fact(websiteFactLabel(s), linkNode(s.website, s.website));
 
       fact('Рейтинг', s.rating !== null && s.rating !== undefined
         ? textOrNA(Number(s.rating).toFixed(1)) : NA());
@@ -845,7 +879,7 @@
 
       fact('Источник', textOrNA(s.source ? `${s.source} / ${s.source_id || '—'}` : null));
 
-      renderContacts(d.contacts || []);
+      renderContacts(d.contacts || [], s.source);
       if (!s.website) {
         enrichBtn.hidden = true;
         enrichStatus.hidden = false;
@@ -894,7 +928,13 @@
   const MAX_CONTACTS_PER_KIND = 5; // defensive cap, see @security's note on
                                     // unbounded scraped-link lists
 
-  function renderContacts(contacts) {
+  const SOURCE_STRUCTURED_LABELS = {
+    '2gis': 'из карточки в 2ГИС',
+    satu: 'из карточки на satu.kz',
+    satom: 'из карточки на satom.ru',
+  };
+
+  function renderContacts(contacts, source) {
     contactsList.innerHTML = '';
     if (!contacts.length) {
       contactsEmpty.hidden = false;
@@ -915,7 +955,12 @@
         kindLabel.className = 'contact__kind';
         kindLabel.textContent = CONTACT_KIND_LABELS[kind] || kind;
         const valueSpan = document.createElement('span');
-        valueSpan.className = 'contact__value' + (c.verified ? '' : ' contact__unverified');
+        // A phone/email read from the source's own structured data (JSON-LD
+        // on a satu.kz card) was never a regex guess, so there is nothing
+        // for the LLM to confirm - @product's rule after @devops measured
+        // the LLM budget: skip the call, label it honestly instead of
+        // showing "непроверено" for data that was never in question.
+        valueSpan.className = 'contact__value' + (c.structured || c.verified ? '' : ' contact__unverified');
         let href = null;
         if (kind === 'website') {
           href = safeHref(c.value);
@@ -935,6 +980,12 @@
           valueSpan.appendChild(document.createTextNode(c.value));
         }
         li.append(kindLabel, valueSpan);
+        if (c.structured) {
+          const badge = document.createElement('span');
+          badge.className = 'contact__badge';
+          badge.textContent = SOURCE_STRUCTURED_LABELS[source] || 'из карточки источника';
+          li.appendChild(badge);
+        }
         contactsList.appendChild(li);
         shown++;
       }

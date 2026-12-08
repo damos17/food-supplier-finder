@@ -427,6 +427,7 @@ table.compare tbody tr:hover{ background: var(--surface-sunken); }
 .contacts-list .contact__kind{ color: var(--ink-muted); font-size:11px; text-transform:uppercase; letter-spacing:.03em; width:72px; flex:none; }
 .contacts-list .contact__value a{ color: inherit; }
 .contacts-list .contact__unverified::after{ content:" (со страницы, не подтверждено)"; color: var(--ink-muted); font-size:11px; }
+.contacts-list .contact__badge{ color: var(--ink-muted); font-size:11px; }
 
 table.offers{ width:100%; border-collapse: collapse; font-size:13px; }
 table.offers th{ text-align:left; font-size:11px; color: var(--ink-muted); text-transform:uppercase; padding: 6px 4px; border-bottom:1px solid var(--border); }

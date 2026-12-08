@@ -24,6 +24,7 @@ reported as a short reason plus the provider name.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 import uuid
@@ -33,6 +34,8 @@ from typing import Any, Callable
 import httpx
 
 from .llm import LLMProvider, MockLLMProvider
+
+log = logging.getLogger(__name__)
 
 # Provider names reported in telemetry. The front end keys off these exact
 # strings to decide whether to show the "fallback assistant" note.
@@ -295,8 +298,17 @@ class FallbackLLMProvider(LLMProvider):
             try:
                 text = await provider.summarize(prompt)
             except Exception as exc:
-                # Nothing about the failure is logged here: the exception may
-                # carry a response body. The endpoint logs a sanitised reason.
+                # Every provider's own summarize() already turns its
+                # failure into an LLMUnavailable(provider, reason) before
+                # it gets here (see MiniMaxProvider above) - .reason is
+                # built to be log-safe, never a URL/key/response body. Log
+                # each attempt as it happens: before this, only the LAST
+                # provider's failure was ever visible anywhere, so MiniMax
+                # failing silently before OpenCode Go's 429 left no trace
+                # of *why* MiniMax was skipped (@security found this
+                # during the live run on 2026-12-03).
+                reason = getattr(exc, "reason", None) or type(exc).__name__
+                log.warning("%s failed: %s", provider.name, reason)
                 last = exc
                 continue
             self.last_telemetry = dict(provider.last_telemetry)
