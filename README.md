@@ -171,7 +171,7 @@ cp .env.example .env          # заполнить ключи, если нужн
     {"key": "price",        "label": "Цена",                  "points": 24, "max": 24},
     {"key": "min_quantity", "label": "Мин. объём заказа",     "points": 0,  "max": 18},
     {"key": "delivery",     "label": "Условия доставки",      "points": 0,  "max": 12},
-    {"key": "region",       "label": "Работает в регионе",    "points": 18, "max": 16}
+    {"key": "region",       "label": "Работает в регионе",    "points": 16, "max": 16}
   ],
   "why_contact": "Есть цена, отвечает по телефону с сайта, работает по Алматы.",
   "certificates": [],
